@@ -24,9 +24,9 @@ ASSETS_DIR = os.path.join(BASE_DIR, "assets").replace("\\", "/")
 
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QHBoxLayout, QPushButton, QSlider, QLabel, QFileDialog, QMessageBox, QStyle, QStyleOptionSlider, QListWidget, QListWidgetItem, QAbstractItemView,
-                               QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QComboBox, QFrame, QProgressDialog, QMenu, QStatusBar, QSizePolicy, QDialog)
-from PySide6.QtCore import Qt, QUrl, QTime, QPoint, QRect, QRectF, Signal, QObject, QEvent, QSize, QTimer, QThread
-from PySide6.QtGui import QPainter, QColor, QPolygon, QPen, QBrush, QIcon, QShortcut, QKeySequence, QPixmap, QImage, QCursor, QRegion
+                               QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QFrame, QProgressDialog, QMenu, QStatusBar, QSizePolicy, QDialog)
+from PySide6.QtCore import Qt, QTime, QPoint, QRect, QRectF, Signal, QObject, QEvent, QSize, QTimer, QThread
+from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QShortcut, QKeySequence, QPixmap, QImage, QCursor, QRegion
 from PySide6.QtSvg import QSvgRenderer
 import mpv
 import video_cutter
@@ -334,9 +334,9 @@ class ThumbnailGrabberThread(QObject):
 
                 # 초고속 최적화 썸네일 추출 (I-프레임 기반 고속 탐색 및 288폭 고정)
                 cmd = [
-                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "quiet",
+                    video_cutter.resolve_bin("ffmpeg"), "-y", "-hide_banner", "-loglevel", "quiet",
                     "-ss", f"{time_msec / 1000.0:.3f}",
-                    "-i", video_path,
+                    "-i", os.path.abspath(video_path),
                     "-vframes", "1",
                     "-an", "-sn",
                     "-q:v", "8",
@@ -403,10 +403,6 @@ class ThumbnailTooltip(QWidget):
         frame_layout.addWidget(self.img_label)
         frame_layout.addWidget(self.time_label)
         layout.addWidget(self.frame)
-        
-    def set_content(self, pixmap, time_str):
-        self.img_label.setPixmap(pixmap)
-        self.time_label.setText(time_str)
 
 class MergeItemWidget(QWidget):
     def __init__(self, text, item, main_window):
@@ -646,6 +642,44 @@ class SeekSlider(QSlider):
         cls._cached_end_marker = _render_marker(get_asset_path("end_check_point.svg"))
         return cls._cached_start_marker, cls._cached_end_marker
 
+    def _compute_marker_layout(self, slider_min_pos, slider_length, val_range):
+        def get_px(val):
+            if val < 0:
+                return -1
+            ratio = (val - self.minimum()) / val_range
+            return slider_min_pos + int(ratio * slider_length)
+
+        raw_entries = []
+        for idx, (start, end) in enumerate(self.segments):
+            raw_entries.append((idx, get_px(start), get_px(end), False))
+        active_s = get_px(self.current_start)
+        active_e = get_px(self.current_end)
+        if active_s >= 0 or active_e >= 0:
+            raw_entries.append((len(self.segments), active_s, active_e, True))
+
+        min_gap = 4
+        half_shift = min_gap // 2
+        layout = []
+        for idx, s_px, e_px, is_active in raw_entries:
+            s_shift = 0
+            e_shift = 0
+            if s_px >= 0:
+                if any(oidx != idx and oe >= 0 and abs(s_px - oe) < min_gap for oidx, _, oe, _ in raw_entries):
+                    s_shift = half_shift
+            if e_px >= 0:
+                if any(oidx != idx and os_ >= 0 and abs(os_ - e_px) < min_gap for oidx, os_, _, _ in raw_entries):
+                    e_shift = half_shift
+            if s_px >= 0 and e_px >= 0:
+                max_total = max(0, (e_px - s_px) - 2)
+                if s_shift + e_shift > max_total:
+                    half = max_total // 2
+                    s_shift = min(s_shift, half)
+                    e_shift = min(e_shift, max_total - s_shift)
+            draw_s = (s_px + s_shift) if s_px >= 0 else -1
+            draw_e = (e_px - e_shift) if e_px >= 0 else -1
+            layout.append((draw_s, draw_e, is_active))
+        return layout
+
     def paintEvent(self, event):
         # 1. First draw the default QSlider (Track and Handle)
         super().paintEvent(event)
@@ -674,30 +708,20 @@ class SeekSlider(QSlider):
         rect_height = gr.height()
         rect_y = gr.y()
 
-        def get_px(val):
-            if val < 0: return -1
-            ratio = (val - self.minimum()) / val_range
-            return slider_min_pos + int(ratio * slider_length)
+        marker_layout = self._compute_marker_layout(slider_min_pos, slider_length, val_range)
 
         # 3. Draw our custom selection segments
         bar_height = 4
         bar_y = rect_y + (rect_height - bar_height) // 2
-        
-        for start, end in self.segments:
-            s_px = get_px(start)
-            e_px = get_px(end)
-            if s_px >= 0 and e_px > s_px:
-                painter.setBrush(QColor("#ffd700"))
+
+        for draw_s, draw_e, is_active in marker_layout:
+            if draw_s >= 0 and draw_e > draw_s:
+                if is_active:
+                    painter.setBrush(QColor(0, 120, 215, 255))
+                else:
+                    painter.setBrush(QColor("#ffd700"))
                 painter.setPen(QPen(QColor("#777777"), 1))
-                painter.drawRoundedRect(s_px, bar_y, e_px - s_px, bar_height, 2, 2)
-
-        start_px = get_px(self.current_start)
-        end_px = get_px(self.current_end)
-
-        if start_px >= 0 and end_px > start_px:
-            painter.setBrush(QColor(0, 120, 215, 255))
-            painter.setPen(QPen(QColor("#777777"), 1))
-            painter.drawRoundedRect(start_px, bar_y, end_px - start_px, bar_height, 2, 2)
+                painter.drawRoundedRect(draw_s, bar_y, draw_e - draw_s, bar_height, 2, 2)
 
         # 4. Draw Cached Markers (Zero disk I/O, zero SVG re-parsing)
         start_img, end_img = self._get_marker_images()
@@ -707,25 +731,17 @@ class SeekSlider(QSlider):
                 return
             target_w = img.width()
             target_h = img.height()
-            target_x = x_pos if align == "start" else x_pos - target_w
+            raw_x = x_pos if align == "start" else x_pos - target_w
+            max_x = max(slider_min_pos, slider_min_pos + slider_length - target_w)
+            target_x = max(slider_min_pos, min(raw_x, max_x))
             target_y = bar_y - (target_h / 2.0) + (bar_height / 2.0)
             painter.drawImage(QRectF(target_x, target_y, target_w, target_h), img)
 
-        # Draw markers for saved segments
-        for start, end in self.segments:
-            s_px = get_px(start)
-            e_px = get_px(end)
-            if s_px >= 0:
-                draw_marker(start_img, s_px, align="start")
-            if e_px >= 0:
-                draw_marker(end_img, e_px, align="end")
-
-        # Draw markers for current selection
-        if start_px >= 0:
-            draw_marker(start_img, start_px, align="start")
-
-        if end_px >= 0:
-            draw_marker(end_img, end_px, align="end")
+        for draw_s, draw_e, _ in marker_layout:
+            if draw_s >= 0:
+                draw_marker(start_img, draw_s, align="start")
+            if draw_e >= 0:
+                draw_marker(end_img, draw_e, align="end")
 
         painter.end()
 
@@ -1114,7 +1130,7 @@ class MainWindow(QMainWindow):
         self.pre_frame_button.setEnabled(False)
         self.controls_layout.addWidget(self.pre_frame_button)
 
-        # Rewind Button (5s Back)
+        # Previous Keyframe Button (replaces 5s Rewind button)
         self.rewind_icon = get_asset_icon("rewind.svg")
         self.rewind_button = QPushButton()
         self.rewind_button.setIcon(self.rewind_icon)
@@ -1122,7 +1138,7 @@ class MainWindow(QMainWindow):
         self.rewind_button.setFixedSize(42, 36)
         self.rewind_button.setStyleSheet("background-color: transparent; border: none;")
         self.rewind_button.setToolTip(tr("tooltip_rewind"))
-        self.rewind_button.clicked.connect(self.skip_backward)
+        self.rewind_button.clicked.connect(self.jump_prev_keyframe)
         self.rewind_button.setEnabled(False)
         self.controls_layout.addWidget(self.rewind_button)
 
@@ -1151,7 +1167,7 @@ class MainWindow(QMainWindow):
         self.stop_button.setEnabled(False) # 비활성화 기본값
         self.controls_layout.addWidget(self.stop_button)
 
-        # Fast Forward Button
+        # Next Keyframe Button (replaces 5s Fast Forward button)
         self.fast_forward_icon = get_asset_icon("fast_forward.svg")
         self.fast_forward_button = QPushButton()
         self.fast_forward_button.setIcon(self.fast_forward_icon)
@@ -1159,7 +1175,7 @@ class MainWindow(QMainWindow):
         self.fast_forward_button.setFixedSize(42, 36)
         self.fast_forward_button.setStyleSheet("background-color: transparent; border: none;")
         self.fast_forward_button.setToolTip(tr("tooltip_fast_forward"))
-        self.fast_forward_button.clicked.connect(self.skip_forward)
+        self.fast_forward_button.clicked.connect(self.jump_next_keyframe)
         self.fast_forward_button.setEnabled(False)
         self.controls_layout.addWidget(self.fast_forward_button)
 
@@ -1299,6 +1315,7 @@ class MainWindow(QMainWindow):
         self.screenshot_btn.setEnabled(False)
         self.screenshot_btn.clicked.connect(self.take_screenshot)
         self.controls_layout.addWidget(self.screenshot_btn)
+        self.controls_layout.addSpacing(30)
 
         check_path = get_asset_path("check_white.svg")
         self.merge_checkbox = QCheckBox(tr("merge_checkbox"))
@@ -1393,7 +1410,6 @@ class MainWindow(QMainWindow):
         self.tracks_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tracks_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tracks_table.setShowGrid(True)
-        self.tracks_table.setShowGrid(True)
         self.tracks_table.setColumnWidth(0, 24) # 체크박스 중앙 정렬용 적절한 폭
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.tracks_table.verticalHeader().setDefaultSectionSize(24) # 셀 높이 압축
@@ -1419,10 +1435,14 @@ class MainWindow(QMainWindow):
         
         self.tracks_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         
-        # 동적 흰색 체크박스 SVG 아이콘 생성
+        # 동적 흰색 체크박스 SVG 아이콘 생성 (이미 존재하거나 읽기 전용 폴더일 경우 건너뜀)
         check_path = get_asset_path("check_white.svg")
-        with open(check_path, "w", encoding="utf-8") as f:
-            f.write('<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 13L9 17L19 7" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+        if not os.path.exists(check_path):
+            try:
+                with open(check_path, "w", encoding="utf-8") as f:
+                    f.write('<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 13L9 17L19 7" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+            except OSError:
+                pass
             
         self.tracks_table.setStyleSheet(f"""
             QTableWidget {{ outline: none; }}
@@ -1542,6 +1562,10 @@ class MainWindow(QMainWindow):
         self.is_multi_merge_mode = False
         self.multi_merge_files = []
         self.multi_merge_play_idx = -1
+        self.keyframe_index = None
+        self._last_polled_pos_ms = -1
+        self._pending_seek_ms = None
+        self._pending_seek_ts = 0.0
         
         # Setup Hover Filter Class with QPixmap Colorization
         class IconColorizeHoverFilter(QObject):
@@ -1583,16 +1607,6 @@ class MainWindow(QMainWindow):
         # Enable Drag and Drop (Handled by Global Filter in main.py)
         self.setAcceptDrops(True)
         self._is_centered = False
-        
-        # Thumbnail Tooltip and Thread 
-        self.thumbnail_thread = ThumbnailGrabberThread(self)
-        self.thumbnail_thread.thumbnail_ready.connect(self.on_thumbnail_ready)
-        self.thumbnail_thread.start()
-        
-        self.thumbnail_tooltip = ThumbnailTooltip(self)
-
-        self.slider.hover_time_changed.connect(self.on_slider_hovered)
-        self.slider.hover_left.connect(self.on_slider_leave)
 
         self.retranslate_ui()
 
@@ -1762,8 +1776,10 @@ class MainWindow(QMainWindow):
             shortcut.activated.connect(func)
             self.app_shortcuts.append(shortcut)
             
-        add_shortcut(Qt.Key.Key_Left, self.skip_backward)
-        add_shortcut(Qt.Key.Key_Right, self.skip_forward)
+        add_shortcut(Qt.Key.Key_Left, self.jump_prev_keyframe)
+        add_shortcut(Qt.Key.Key_Right, self.jump_next_keyframe)
+        add_shortcut("Shift+Left", self.skip_backward)
+        add_shortcut("Shift+Right", self.skip_forward)
         add_shortcut(Qt.Key.Key_Up, self.volume_up)
         add_shortcut(Qt.Key.Key_Down, self.volume_down)
         add_shortcut(Qt.Key.Key_M, self.toggle_mute)
@@ -2033,6 +2049,9 @@ class MainWindow(QMainWindow):
             self.multi_merge_play_idx = index
             file_path = self.multi_merge_files[index]
             self.file_path = file_path
+            self.keyframe_index = video_cutter.KeyframeIndex(file_path)
+            self._last_polled_pos_ms = -1
+            self._pending_seek_ms = None
             
             # Clear previous thumbnail
             if hasattr(self, 'thumbnail_tooltip') and self.thumbnail_tooltip:
@@ -2051,6 +2070,9 @@ class MainWindow(QMainWindow):
 
     def load_file(self, file_path):
         self.file_path = file_path
+        self.keyframe_index = video_cutter.KeyframeIndex(self.file_path)
+        self._last_polled_pos_ms = -1
+        self._pending_seek_ms = None
         
         # Clear previous thumbnail
         if hasattr(self, 'thumbnail_tooltip') and self.thumbnail_tooltip:
@@ -2098,6 +2120,9 @@ class MainWindow(QMainWindow):
         self.multi_merge_files = []
         self._refresh_merge_queue_ui()
         self.file_path = None
+        self.keyframe_index = None
+        self._last_polled_pos_ms = -1
+        self._pending_seek_ms = None
         self.player.command('stop')
         
         self.play_button.setEnabled(True) # 빈 상태일 때 누를 수 있게 유지 (클릭 시 파일 열기)
@@ -2513,9 +2538,11 @@ class MainWindow(QMainWindow):
             
     def set_position(self, position):
         try:
-            self.player.seek(position / 1000.0, "absolute+exact")
+            self.player.seek(position / 1000.0, "absolute", "exact")
         except:
             pass
+        self._pending_seek_ms = None
+        QTimer.singleShot(30, self._sync_ui_position)
 
     def step_backward(self):
         if self.file_path:
@@ -2523,22 +2550,28 @@ class MainWindow(QMainWindow):
                 self.player.frame_back_step()
             except:
                 pass
+            self._pending_seek_ms = None
+            QTimer.singleShot(30, self._sync_ui_position)
             self.statusBar().showMessage(tr("status_step_back"))
 
     def skip_backward(self):
         if self.file_path:
             try:
-                self.player.seek(-5, "relative")
+                self.player.seek(-5, "relative", "exact")
             except:
                 pass
+            self._pending_seek_ms = None
+            QTimer.singleShot(30, self._sync_ui_position)
             self.statusBar().showMessage(tr("status_skip_back"))
 
     def skip_forward(self):
         if self.file_path:
             try:
-                self.player.seek(5, "relative")
+                self.player.seek(5, "relative", "exact")
             except:
                 pass
+            self._pending_seek_ms = None
+            QTimer.singleShot(30, self._sync_ui_position)
             self.statusBar().showMessage(tr("status_skip_fwd"))
 
     def step_forward(self):
@@ -2547,7 +2580,93 @@ class MainWindow(QMainWindow):
                 self.player.frame_step()
             except:
                 pass
+            self._pending_seek_ms = None
+            QTimer.singleShot(30, self._sync_ui_position)
             self.statusBar().showMessage(tr("status_step_fwd"))
+
+    def _ensure_keyframe_index(self):
+        if not self.file_path:
+            return None
+        if self.keyframe_index is None or os.path.abspath(self.keyframe_index.file_path) != os.path.abspath(self.file_path):
+            self.keyframe_index = video_cutter.KeyframeIndex(self.file_path)
+        dur_ms = self._mpv_dur_ms()
+        if dur_ms > 0:
+            self.keyframe_index.set_duration(dur_ms / 1000.0)
+        return self.keyframe_index
+
+    def _current_mark_pos_ms(self):
+        if (
+            getattr(self, "_pending_seek_ms", None) is not None
+            and (time.monotonic() - getattr(self, "_pending_seek_ts", 0.0)) < 0.6
+        ):
+            try:
+                if getattr(self.player, "seeking", False):
+                    return self._pending_seek_ms
+            except Exception:
+                pass
+        return self._mpv_pos_ms()
+
+    def jump_prev_keyframe(self):
+        self._jump_keyframe(-1)
+
+    def jump_next_keyframe(self):
+        self._jump_keyframe(1)
+
+    def _jump_keyframe(self, direction):
+        if not self.file_path:
+            return
+        kf_idx = self._ensure_keyframe_index()
+        if kf_idx is None:
+            return
+        cur_ms = self._current_mark_pos_ms()
+        dur_ms = self._mpv_dur_ms()
+        cur_sec = cur_ms / 1000.0
+        dur_sec = dur_ms / 1000.0 if dur_ms > 0 else 0.0
+
+        target_sec = kf_idx.find_prev(cur_sec) if direction < 0 else kf_idx.find_next(cur_sec)
+        if target_sec is None:
+            if direction > 0:
+                # 더 이상 뒤에 키프레임이 없으면 5초씩 이동, 5초 이내 남으면 끝 프레임에 딱 붙기
+                if dur_ms <= 0 or cur_ms >= dur_ms - 5:
+                    self.statusBar().showMessage(tr("status_no_next_keyframe"))
+                    return
+                remaining_sec = dur_sec - cur_sec
+                if remaining_sec > 5.0:
+                    target_sec = cur_sec + 5.0
+                    target_ms = int(round(target_sec * 1000))
+                    status_msg = tr("status_next_step_5s", time=self.format_time_ms(target_ms))
+                else:
+                    target_sec = dur_sec
+                    target_ms = dur_ms
+                    status_msg = tr("status_jump_video_end", time=self.format_time_ms(target_ms))
+            else:
+                # 더 이상 앞에 키프레임이 없으면 5초씩 이동, 5초 이내 남으면 첫 프레임(00:00:00)에 딱 붙기
+                if cur_ms <= 5:
+                    self.statusBar().showMessage(tr("status_no_prev_keyframe"))
+                    return
+                if cur_sec > 5.0:
+                    target_sec = cur_sec - 5.0
+                    target_ms = int(round(target_sec * 1000))
+                    status_msg = tr("status_prev_step_5s", time=self.format_time_ms(target_ms))
+                else:
+                    target_sec = 0.0
+                    target_ms = 0
+                    status_msg = tr("status_jump_video_start", time=self.format_time_ms(0))
+        else:
+            target_ms = int(round(target_sec * 1000))
+            msg_key = "status_prev_keyframe" if direction < 0 else "status_next_keyframe"
+            status_msg = tr(msg_key, time=self.format_time_ms(target_ms))
+
+        self._pending_seek_ms = target_ms
+        self._pending_seek_ts = time.monotonic()
+        try:
+            self.player.seek(target_sec, "absolute", "exact")
+        except Exception:
+            pass
+        self._last_polled_pos_ms = target_ms
+        self.position_changed(target_ms)
+        QTimer.singleShot(50, self._sync_ui_position)
+        self.statusBar().showMessage(status_msg)
 
     def jump_to_start(self):
         if getattr(self, 'is_multi_merge_mode', False): return
@@ -2635,14 +2754,15 @@ class MainWindow(QMainWindow):
                 else:
                     self.stop_playback() # 모두 재생 완료
 
-        self.update_time_label()
+        self.update_time_label(position)
 
     def duration_changed(self, duration):
         self.slider.setRange(0, duration)
         self.update_time_label()
 
-    def update_time_label(self):
-        current = self.format_time(self._mpv_pos_ms())
+    def update_time_label(self, pos_ms=None):
+        pos = self._mpv_pos_ms() if pos_ms is None else pos_ms
+        current = self.format_time(pos)
         total = self.format_time(self._mpv_dur_ms())
         text = f"{current} / {total}"
         if getattr(self, '_last_time_label_text', None) != text:
@@ -2655,11 +2775,20 @@ class MainWindow(QMainWindow):
         hours = (ms // 3600000)
         return f"{hours:02}:{minutes:02}:{seconds:02}"
 
+    def format_time_ms(self, ms):
+        return video_cutter.format_time_ffmpeg(ms)
+
     def _mpv_pos_ms(self):
         """Get current MPV position in milliseconds."""
         try:
             tp = self.player.time_pos
-            return int(tp * 1000) if tp is not None else 0
+            if tp is None:
+                return 0
+            if getattr(self.player, 'eof_reached', False):
+                d = self.player.duration
+                if d is not None and d > 0:
+                    return int(round(d * 1000))
+            return int(round(tp * 1000))
         except:
             return 0
 
@@ -2667,9 +2796,19 @@ class MainWindow(QMainWindow):
         """Get current MPV duration in milliseconds."""
         try:
             d = self.player.duration
-            return int(d * 1000) if d is not None else 0
+            return int(round(d * 1000)) if d is not None else 0
         except:
             return 0
+
+    def _sync_ui_position(self):
+        if not getattr(self, 'file_path', None) or self.is_slider_pressed:
+            return
+        pos_ms = self._mpv_pos_ms()
+        dur_ms = self._mpv_dur_ms()
+        if dur_ms > 0 and self.slider.maximum() != dur_ms:
+            self.duration_changed(dur_ms)
+        self._last_polled_pos_ms = pos_ms
+        self.position_changed(pos_ms)
 
     def _mpv_poll(self):
         """Timer-based polling to replace Qt media player signals."""
@@ -2689,14 +2828,22 @@ class MainWindow(QMainWindow):
                 self._mpv_prev_pause_state = is_paused
                 self.media_state_changed(not is_paused)
 
-            # 일시정지 상태이고 슬라이더를 조작 중이지 않다면 불필요한 반복 계산 및 위젯 갱신 방지
-            if is_paused and not self.is_slider_pressed:
-                return
-
             pos_ms = self._mpv_pos_ms()
             dur_ms = self._mpv_dur_ms()
-            if dur_ms > 0 and self.slider.maximum() != dur_ms:
-                self.duration_changed(dur_ms)
+            if dur_ms > 0:
+                if self.slider.maximum() != dur_ms:
+                    self.duration_changed(dur_ms)
+                if getattr(self, 'keyframe_index', None) is not None:
+                    self.keyframe_index.set_duration(dur_ms / 1000.0)
+
+            # 일시정지 상태이고 슬라이더를 조작 중이지 않더라도 위치가 변경되었다면 UI 즉시 동기화
+            if is_paused and not self.is_slider_pressed:
+                if pos_ms != getattr(self, '_last_polled_pos_ms', -1):
+                    self._last_polled_pos_ms = pos_ms
+                    self.position_changed(pos_ms)
+                return
+
+            self._last_polled_pos_ms = pos_ms
             self.position_changed(pos_ms)
         except:
             pass
@@ -2993,13 +3140,31 @@ class MainWindow(QMainWindow):
 
     def set_start_mark(self):
         if getattr(self, 'is_multi_merge_mode', False): return
-        self.start_time = self._mpv_pos_ms()
+        self.start_time = self._current_mark_pos_ms()
         self.end_time = 0 # Reset end time for a new segment
         self._has_start_mark = True
         self.update_segments_list()
-        self.slider.set_current_selection(self.start_time, self.end_time)
+        self.slider.set_current_selection(self.start_time, -1)
         self.check_export_ready()
-        self.statusBar().showMessage(tr("status_start_set", time=self.format_time(self.start_time)))
+
+        status_msg = None
+        try:
+            kf_idx = self._ensure_keyframe_index()
+            if kf_idx is not None:
+                prev_kf, _, is_on_kf = kf_idx.find_enclosing(self.start_time / 1000.0, timeout=2)
+                if prev_kf is not None:
+                    start_str = self.format_time_ms(self.start_time)
+                    if is_on_kf:
+                        status_msg = tr("status_start_set_kf", time=start_str)
+                    else:
+                        kf_str = self.format_time_ms(int(round(prev_kf * 1000)))
+                        status_msg = tr("status_start_set_non_kf", time=start_str, kf_time=kf_str)
+        except Exception:
+            status_msg = None
+
+        if not status_msg:
+            status_msg = tr("status_start_set", time=self.format_time_ms(self.start_time))
+        self.statusBar().showMessage(status_msg)
 
     def set_end_mark(self):
         if getattr(self, 'is_multi_merge_mode', False): return
@@ -3007,7 +3172,7 @@ class MainWindow(QMainWindow):
              QMessageBox.warning(self, tr("dialog_warn_title"), tr("dialog_warn_end_before_start"))
              return
              
-        current_pos = self._mpv_pos_ms()
+        current_pos = self._current_mark_pos_ms()
         if current_pos <= self.start_time:
              QMessageBox.warning(self, tr("dialog_warn_title"), tr("dialog_warn_end_before_start"))
              return
@@ -3027,7 +3192,7 @@ class MainWindow(QMainWindow):
         self.update_segments_list()
         
         self.check_export_ready()
-        self.statusBar().showMessage(tr("status_segment_saved", start=self.format_time(self.segments[-1][0]), end=self.format_time(self.segments[-1][1])))
+        self.statusBar().showMessage(tr("status_segment_saved", start=self.format_time_ms(self.segments[-1][0]), end=self.format_time_ms(self.segments[-1][1])))
 
     def clear_segments(self):
         if getattr(self, 'is_multi_merge_mode', False): return
@@ -3356,6 +3521,7 @@ class MainWindow(QMainWindow):
             process_segments = self.segments if has_segments else [(None, None)]
             total = len(process_segments)
             do_merge = self.merge_checkbox.isChecked() and total > 1
+            has_video = ("video" in selected_track_types) or (len(selected_track_types) == 0)
             
             tasks = []
             generated_files = []
@@ -3374,7 +3540,15 @@ class MainWindow(QMainWindow):
                     current_output = output_path
                     
                 generated_files.append(current_output)
-                cmd = video_cutter.build_cut_cmd(self.file_path, start_idx, end_idx, current_output, selected_track_ids)
+                cmd = video_cutter.build_cut_cmd(
+                    self.file_path,
+                    start_idx,
+                    end_idx,
+                    current_output,
+                    selected_track_ids,
+                    has_video=has_video,
+                    keyframe_index=self.keyframe_index,
+                )
                 task_desc = tr("task_export_sub") if is_subtitle_export else tr("task_export_part", curr=i+1, total=total)
                 tasks.append({
                     'cmd': cmd,
@@ -3449,10 +3623,6 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage(tr("status_task_failed"))
             QMessageBox.critical(self, tr("dialog_export_fail_title"), msg)
-
-    def handle_errors(self):
-        self.play_button.setEnabled(False)
-        self.time_label.setText(tr("status_error"))
 
     def closeEvent(self, event):
         try:

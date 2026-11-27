@@ -5,9 +5,15 @@ Language preferences are stored and loaded via QSettings.
 """
 
 import os
+import sys
 from PySide6.QtCore import QSettings
 
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.ini")
+if getattr(sys, "frozen", False):
+    _BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+CONFIG_FILE = os.path.join(_BASE_DIR, "config.ini")
 
 SUPPORTED_LANGUAGES = {
     "ko": "한국어 (Korean)",
@@ -25,12 +31,12 @@ TRANSLATIONS = {
         
         # Tooltips - Playback controls
         "tooltip_pre_frame": "1프레임 뒤로 (D)",
-        "tooltip_rewind": "5초 뒤로 (←)",
+        "tooltip_rewind": "이전 키프레임 (←)",
         "tooltip_play": "재생 (Space)",
         "tooltip_pause": "일시정지 (Space)",
         "tooltip_play_or_open": "재생 / 닫힌 상태에선 열기 (Space)",
         "tooltip_stop": "정지 및 초기화 (Esc)",
-        "tooltip_fast_forward": "5초 앞으로 (→)",
+        "tooltip_fast_forward": "다음 키프레임 (→)",
         "tooltip_next_frame": "1프레임 앞으로 (F)",
         "tooltip_open": "파일 열기 (Ctrl+O)",
         "tooltip_mute": "음소거 토글 (M)",
@@ -121,12 +127,22 @@ TRANSLATIONS = {
         "status_volume": "볼륨: {value}%",
         "status_step_back": "1프레임 뒤로",
         "status_step_fwd": "1프레임 앞으로",
+        "status_prev_keyframe": "이전 키프레임으로 이동: {time}",
+        "status_next_keyframe": "다음 키프레임으로 이동: {time}",
+        "status_no_prev_keyframe": "이전 키프레임이 없습니다.",
+        "status_no_next_keyframe": "다음 키프레임이 없습니다.",
+        "status_prev_step_5s": "5초 뒤로 이동: {time}",
+        "status_next_step_5s": "5초 앞으로 이동: {time}",
+        "status_jump_video_start": "영상의 처음으로 이동: {time}",
+        "status_jump_video_end": "영상의 끝으로 이동: {time}",
         "status_skip_back": "5초 뒤로",
         "status_skip_fwd": "5초 앞으로",
         "status_jump_start": "구간 시작점으로 이동: {time}",
         "status_active_cleared": "현재 임시 설정 구간이 취소/삭제 되었습니다.",
         "status_segment_deleted": "구간 {idx} 항목이 삭제되었습니다.",
         "status_start_set": "시작 지점 설정됨: {time}",
+        "status_start_set_kf": "시작 지점 설정됨: {time} (키프레임)",
+        "status_start_set_non_kf": "시작 지점 설정됨: {time} (무손실 시작 키프레임: {kf_time})",
         "status_segment_saved": "구간 임시 저장됨: {start} ~ {end}",
         "status_all_cleared": "전체 자르기 구간이 초기화되었습니다.",
         "status_inverse": "선택 영역이 반전되었습니다.",
@@ -149,7 +165,6 @@ TRANSLATIONS = {
         "dialog_export_fail_title": "실패",
         "dialog_pgs_warn_title": "자막 형식 경고",
         "dialog_pgs_warn_msg": "선택한 자막(PGS/이미지 자막)은 텍스트가 아닌 이미지 형식의 자막입니다.\n.srt/.ass 텍스트 자막으로 직접 내보낼 수 없습니다.\n.sup 또는 .mks 확장자로 저장해 주세요.",
-        "dialog_open_file": "파일 열기",
         "dialog_open_sub": "자막 파일 열기",
         "dialog_save_file": "저장할 파일 선택",
         "dialog_save_merge": "병합 파일 저장",
@@ -176,7 +191,8 @@ TRANSLATIONS = {
             "<b>단축키 목록</b><br><br>"
             "<b>Space</b> : 재생 / 일시정지<br>"
             "<b>Esc</b> : 정지 / 영상 닫기 / 전체화면 해제<br>"
-            "<b>← / →</b> : 5초 이동<br>"
+            "<b>← / →</b> : 이전 / 다음 키프레임 이동<br>"
+            "<b>Shift + ← / →</b> : 5초 이동<br>"
             "<b>D / F</b> : 1프레임 이동<br>"
             "<b>[ / ]</b> : 시작점 / 끝점 설정<br>"
             "<b>, / .</b> : 시작점 / 끝점으로 이동<br>"
@@ -212,12 +228,12 @@ TRANSLATIONS = {
         
         # Tooltips - Playback controls
         "tooltip_pre_frame": "1 frame backward (D)",
-        "tooltip_rewind": "5 seconds backward (←)",
+        "tooltip_rewind": "Previous keyframe (←)",
         "tooltip_play": "Play (Space)",
         "tooltip_pause": "Pause (Space)",
         "tooltip_play_or_open": "Play / Open file if empty (Space)",
         "tooltip_stop": "Stop & Clear (Esc)",
-        "tooltip_fast_forward": "5 seconds forward (→)",
+        "tooltip_fast_forward": "Next keyframe (→)",
         "tooltip_next_frame": "1 frame forward (F)",
         "tooltip_open": "Open File (Ctrl+O)",
         "tooltip_mute": "Toggle Mute (M)",
@@ -308,12 +324,22 @@ TRANSLATIONS = {
         "status_volume": "Volume: {value}%",
         "status_step_back": "1 frame backward",
         "status_step_fwd": "1 frame forward",
+        "status_prev_keyframe": "Jumped to previous keyframe: {time}",
+        "status_next_keyframe": "Jumped to next keyframe: {time}",
+        "status_no_prev_keyframe": "No previous keyframe found.",
+        "status_no_next_keyframe": "No next keyframe found.",
+        "status_prev_step_5s": "Seeked 5s backward: {time}",
+        "status_next_step_5s": "Seeked 5s forward: {time}",
+        "status_jump_video_start": "Jumped to start of video: {time}",
+        "status_jump_video_end": "Jumped to end of video: {time}",
         "status_skip_back": "5 seconds backward",
         "status_skip_fwd": "5 seconds forward",
         "status_jump_start": "Jumped to segment start: {time}",
         "status_active_cleared": "Current active mark cancelled.",
         "status_segment_deleted": "Segment {idx} removed.",
         "status_start_set": "Start point set: {time}",
+        "status_start_set_kf": "Start point set: {time} (Keyframe)",
+        "status_start_set_non_kf": "Start point set: {time} (Lossless cut starts at keyframe: {kf_time})",
         "status_segment_saved": "Segment added: {start} ~ {end}",
         "status_all_cleared": "All segments cleared.",
         "status_inverse": "Selection inverted.",
@@ -336,7 +362,6 @@ TRANSLATIONS = {
         "dialog_export_fail_title": "Failed",
         "dialog_pgs_warn_title": "Subtitle Format Warning",
         "dialog_pgs_warn_msg": "Selected subtitle track is bitmap-based (PGS/VobSub).\nIt cannot be exported directly to text (.srt/.ass).\nPlease export as .sup or .mks format.",
-        "dialog_open_file": "Open Video File",
         "dialog_open_sub": "Open Subtitle File",
         "dialog_save_file": "Save Output File",
         "dialog_save_merge": "Save Merged File",
@@ -363,7 +388,8 @@ TRANSLATIONS = {
             "<b>Keyboard Shortcuts</b><br><br>"
             "<b>Space</b> : Play / Pause<br>"
             "<b>Esc</b> : Stop / Close file / Exit Fullscreen<br>"
-            "<b>← / →</b> : Seek 5 seconds backward / forward<br>"
+            "<b>← / →</b> : Jump to previous / next keyframe<br>"
+            "<b>Shift + ← / →</b> : Seek 5 seconds backward / forward<br>"
             "<b>D / F</b> : Step 1 frame backward / forward<br>"
             "<b>[ / ]</b> : Set Start mark / End mark<br>"
             "<b>, / .</b> : Jump to Start / End mark<br>"
@@ -399,12 +425,12 @@ TRANSLATIONS = {
         
         # Tooltips - Playback controls
         "tooltip_pre_frame": "1フレーム戻る (D)",
-        "tooltip_rewind": "5秒戻る (←)",
+        "tooltip_rewind": "前のキーフレーム (←)",
         "tooltip_play": "再生 (Space)",
         "tooltip_pause": "一時停止 (Space)",
         "tooltip_play_or_open": "再生 / 停止時は開く (Space)",
         "tooltip_stop": "停止およびリセット (Esc)",
-        "tooltip_fast_forward": "5秒進む (→)",
+        "tooltip_fast_forward": "次のキーフレーム (→)",
         "tooltip_next_frame": "1フレーム進む (F)",
         "tooltip_open": "ファイルを開く (Ctrl+O)",
         "tooltip_mute": "消音切替 (M)",
@@ -495,12 +521,22 @@ TRANSLATIONS = {
         "status_volume": "音量: {value}%",
         "status_step_back": "1フレーム戻る",
         "status_step_fwd": "1フレーム進む",
+        "status_prev_keyframe": "前のキーフレームへ移動: {time}",
+        "status_next_keyframe": "次のキーフレームへ移動: {time}",
+        "status_no_prev_keyframe": "前のキーフレームがありません。",
+        "status_no_next_keyframe": "次のキーフレームがありません。",
+        "status_prev_step_5s": "5秒戻る: {time}",
+        "status_next_step_5s": "5秒進む: {time}",
+        "status_jump_video_start": "動画の先頭へ移動: {time}",
+        "status_jump_video_end": "動画の末尾へ移動: {time}",
         "status_skip_back": "5秒戻る",
         "status_skip_fwd": "5秒進む",
         "status_jump_start": "開始位置へ移動: {time}",
         "status_active_cleared": "現在の選択マークを解除しました。",
         "status_segment_deleted": "区間 {idx} を削除しました。",
         "status_start_set": "開始点を設定: {time}",
+        "status_start_set_kf": "開始点を設定: {time}（キーフレーム）",
+        "status_start_set_non_kf": "開始点を設定: {time}（無劣化開始キーフレーム: {kf_time}）",
         "status_segment_saved": "区間を追加保存: {start} ~ {end}",
         "status_all_cleared": "全区間をリセットしました。",
         "status_inverse": "選択範囲を反転しました。",
@@ -523,7 +559,6 @@ TRANSLATIONS = {
         "dialog_export_fail_title": "失敗",
         "dialog_pgs_warn_title": "字幕形式の警告",
         "dialog_pgs_warn_msg": "選択した字幕(PGS/画像字幕)はテキスト形式ではありません。\n.srt/.ass などのテキスト字幕に直接変換することはできません。\n.sup または .mks 形式で保存してください。",
-        "dialog_open_file": "動画ファイルを開く",
         "dialog_open_sub": "字幕ファイルを開く",
         "dialog_save_file": "保存先ファイルを選択",
         "dialog_save_merge": "結合ファイルの保存先",
@@ -550,7 +585,8 @@ TRANSLATIONS = {
             "<b>ショートカットキー一覧</b><br><br>"
             "<b>Space</b> : 再生 / 一時停止<br>"
             "<b>Esc</b> : 停止 / 動画を閉じる / 全画面解除<br>"
-            "<b>← / →</b> : 5秒 戻る / 進む<br>"
+            "<b>← / →</b> : 前 / 次のキーフレームへ移動<br>"
+            "<b>Shift + ← / →</b> : 5秒 戻る / 進む<br>"
             "<b>D / F</b> : 1フレーム 戻る / 進む<br>"
             "<b>[ / ]</b> : 開始点 / 終了点の設定<br>"
             "<b>, / .</b> : 開始点 / 終了点へ移動<br>"
@@ -586,12 +622,12 @@ TRANSLATIONS = {
         
         # Tooltips - Playback controls
         "tooltip_pre_frame": "后退1帧 (D)",
-        "tooltip_rewind": "快退5秒 (←)",
+        "tooltip_rewind": "上一关键帧 (←)",
         "tooltip_play": "播放 (Space)",
         "tooltip_pause": "暂停 (Space)",
         "tooltip_play_or_open": "播放 / 未打开文件时打开 (Space)",
         "tooltip_stop": "停止并重置 (Esc)",
-        "tooltip_fast_forward": "快进5秒 (→)",
+        "tooltip_fast_forward": "下一关键帧 (→)",
         "tooltip_next_frame": "前进1帧 (F)",
         "tooltip_open": "打开文件 (Ctrl+O)",
         "tooltip_mute": "静音切换 (M)",
@@ -682,12 +718,22 @@ TRANSLATIONS = {
         "status_volume": "音量: {value}%",
         "status_step_back": "后退1帧",
         "status_step_fwd": "前进1帧",
+        "status_prev_keyframe": "跳至上一关键帧: {time}",
+        "status_next_keyframe": "跳至下一关键帧: {time}",
+        "status_no_prev_keyframe": "没有上一个关键帧。",
+        "status_no_next_keyframe": "没有下一个关键帧。",
+        "status_prev_step_5s": "后退5秒: {time}",
+        "status_next_step_5s": "前进5秒: {time}",
+        "status_jump_video_start": "跳至视频开头: {time}",
+        "status_jump_video_end": "跳至视频末尾: {time}",
         "status_skip_back": "后退5秒",
         "status_skip_fwd": "前进5秒",
         "status_jump_start": "移动到片段起点: {time}",
         "status_active_cleared": "已取消当前临时标记。",
         "status_segment_deleted": "片段 {idx} 已删除。",
         "status_start_set": "已设置起点: {time}",
+        "status_start_set_kf": "已设置起点: {time}（关键帧）",
+        "status_start_set_non_kf": "已设置起点: {time}（无损裁剪起始关键帧: {kf_time}）",
         "status_segment_saved": "已添加片段: {start} ~ {end}",
         "status_all_cleared": "已重置所有裁剪片段。",
         "status_inverse": "已反转选择区域。",
@@ -710,7 +756,6 @@ TRANSLATIONS = {
         "dialog_export_fail_title": "失败",
         "dialog_pgs_warn_title": "字幕格式警告",
         "dialog_pgs_warn_msg": "所选字幕(PGS/图像字幕)非纯文本格式。\n无法直接导出为 .srt/.ass 文本字幕。\n请保存为 .sup 或 .mks 格式。",
-        "dialog_open_file": "打开视频文件",
         "dialog_open_sub": "打开字幕文件",
         "dialog_save_file": "选择保存文件",
         "dialog_save_merge": "保存合并文件",
@@ -737,7 +782,8 @@ TRANSLATIONS = {
             "<b>快捷键列表</b><br><br>"
             "<b>Space</b> : 播放 / 暂停<br>"
             "<b>Esc</b> : 停止 / 关闭文件 / 退出全屏<br>"
-            "<b>← / →</b> : 快退 / 快进 5秒<br>"
+            "<b>← / →</b> : 跳至上一 / 下一关键帧<br>"
+            "<b>Shift + ← / →</b> : 快退 / 快进 5秒<br>"
             "<b>D / F</b> : 后退 / 前进 1帧<br>"
             "<b>[ / ]</b> : 设置起点 / 终点<br>"
             "<b>, / .</b> : 跳至起点 / 终点<br>"

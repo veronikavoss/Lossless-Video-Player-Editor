@@ -31,13 +31,13 @@ def download_libmpv():
         # Check if we hit the meta refresh page
         content_start = response.content[:2000].lower()
         if b"meta http-equiv=\"refresh\"" in content_start:
-            match = re.search(r'url=(https?://[^"]+)', response.text, re.IGNORECASE)
+            match = re.search(r'url=(https://[^"]+)', response.text, re.IGNORECASE)
             if match:
                 actual_url = match.group(1).replace('&amp;', '&')
                 print(f"Meta refresh redirect found: {actual_url}")
                 response = requests.get(actual_url, headers={'User-Agent': 'Mozilla/5.0'}, stream=True, timeout=30)
             else:
-                print("Could not parse meta refresh URL.")
+                print("Could not parse HTTPS meta refresh URL.")
                 return
         else:
             # We magically got the file directly, we need to re-request as stream
@@ -55,8 +55,13 @@ def download_libmpv():
     print("Extracting mpv-2.dll...")
     import py7zr
     try:
+        dest_root = os.path.realpath('.')
         with py7zr.SevenZipFile(archive_path, mode='r') as z:
-            targets = [f for f in z.getnames() if 'mpv-2.dll' in f or 'libmpv-2.dll' in f or 'mpv-1.dll' in f or 'libmpv-1.dll' in f]
+            candidates = [f for f in z.getnames() if 'mpv-2.dll' in f or 'libmpv-2.dll' in f or 'mpv-1.dll' in f or 'libmpv-1.dll' in f]
+            targets = [
+                f for f in candidates
+                if os.path.commonpath([dest_root, os.path.realpath(os.path.join(dest_root, f))]) == dest_root
+            ]
             if targets:
                 z.extract(targets=targets, path='.')
                 for root, dirs, files in os.walk('.'):
@@ -72,8 +77,8 @@ def download_libmpv():
                             except Exception as e:
                                 print(e)
             else:
-                print("Could not find mpv dll inside the archive. Dumping all.")
-                z.extractall(path='.')
+                print("Error: Could not find a safe mpv dll inside the archive.")
+                return
     except Exception as e:
         print(f"Extraction failed: {e}")
         
