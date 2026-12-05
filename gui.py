@@ -795,7 +795,7 @@ class ExportWorker(QThread):
             try:
                 self.process = subprocess.Popen(
                     cmd,
-                    stdout=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     universal_newlines=True,
                     encoding='utf-8',
@@ -3567,6 +3567,7 @@ class MainWindow(QMainWindow):
                     has_video=has_video,
                     keyframe_index=self.keyframe_index,
                     video_codec=selected_video_codec,
+                    total_duration_ms=self._mpv_dur_ms(),
                 )
                 task_desc = tr("task_export_sub") if is_subtitle_export else tr("task_export_part", curr=i+1, total=total)
                 tasks.append({

@@ -318,6 +318,38 @@ def get_media_tracks(file_path):
         print(f"Error extracting metadata: {e}")
         return []
 
+FASTSTART_MAX_BYTES = 500 * 1024 * 1024  # 500 MB: avoid slow 2nd-pass rewrite on large files/HDDs
+
+
+def _should_use_faststart(input_paths, start_ms=None, end_ms=None, total_duration_ms=None):
+    """
+    Returns True only when the estimated output size is <= 500 MB.
+    Large MP4 exports (e.g. 10-40 GB 4K movies) skip ffmpeg's 2nd-pass +faststart
+    so remuxing stays strictly 1-pass without rewriting the whole file on HDDs.
+    """
+    try:
+        total_bytes = 0
+        for p in input_paths:
+            if p and os.path.isfile(p):
+                total_bytes += os.path.getsize(p)
+        if total_bytes <= 0:
+            return False
+        if (
+            start_ms is not None
+            and end_ms is not None
+            and end_ms > start_ms
+            and total_duration_ms is not None
+            and total_duration_ms > 0
+        ):
+            ratio = min(1.0, max(0.0, (end_ms - start_ms) / float(total_duration_ms)))
+            estimated_bytes = int(total_bytes * ratio)
+        else:
+            estimated_bytes = total_bytes
+        return estimated_bytes <= FASTSTART_MAX_BYTES
+    except OSError:
+        return False
+
+
 def build_cut_cmd(
     input_path,
     start_ms,
@@ -327,6 +359,8 @@ def build_cut_cmd(
     has_video=True,
     keyframe_index=None,
     video_codec=None,
+    total_duration_ms=None,
+    faststart=None,
 ):
     """
     Builds the ffmpeg command for cutting video/audio, remuxing containers,
@@ -375,21 +409,28 @@ def build_cut_cmd(
         if has_range:
             cmd.extend(["-avoid_negative_ts", "make_zero"])
     else:
-        cmd.extend(["-c", "copy"])
+        cmd.extend(["-c", "copy", "-max_muxing_queue_size", "4096"])
         if has_video and is_mp4_family:
             codec_lower = (video_codec or "").strip().lower()
             if codec_lower in ("hevc", "h265", "h.265"):
                 cmd.extend(["-tag:v", "hvc1"])
             elif codec_lower in ("h264", "avc", "avc1"):
                 cmd.extend(["-tag:v", "avc1"])
-            cmd.extend(["-strict", "unofficial", "-movflags", "+faststart"])
+            cmd.extend(["-strict", "unofficial"])
+            use_faststart = (
+                faststart
+                if faststart is not None
+                else _should_use_faststart([input_path], start_ms, end_ms, total_duration_ms)
+            )
+            if use_faststart:
+                cmd.extend(["-movflags", "+faststart"])
         if has_range:
             cmd.extend(["-avoid_negative_ts", "make_zero"])
         
     cmd.append(output_path)
     return cmd
 
-def build_merge_cmd(input_files, output_path, has_video=True, video_codec=None):
+def build_merge_cmd(input_files, output_path, has_video=True, video_codec=None, faststart=None):
     """
     Builds the ffmpeg command for merging multiple video files.
     Returns (cmd_list, list_file_path) or (None, error_msg).
@@ -440,14 +481,21 @@ def build_merge_cmd(input_files, output_path, has_video=True, video_codec=None):
     if out_ext == ".mks":
         cmd.extend(["-c", "copy", "-f", "matroska", output_path])
     else:
-        cmd.extend(["-c", "copy"])
+        cmd.extend(["-c", "copy", "-max_muxing_queue_size", "4096"])
         if has_video and is_mp4_family:
             codec_lower = (video_codec or "").strip().lower()
             if codec_lower in ("hevc", "h265", "h.265"):
                 cmd.extend(["-tag:v", "hvc1"])
             elif codec_lower in ("h264", "avc", "avc1"):
                 cmd.extend(["-tag:v", "avc1"])
-            cmd.extend(["-strict", "unofficial", "-movflags", "+faststart"])
+            cmd.extend(["-strict", "unofficial"])
+            use_faststart = (
+                faststart
+                if faststart is not None
+                else _should_use_faststart(normalized_files)
+            )
+            if use_faststart:
+                cmd.extend(["-movflags", "+faststart"])
         cmd.append(output_path)
 
     return cmd, list_file_path
