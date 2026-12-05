@@ -318,10 +318,19 @@ def get_media_tracks(file_path):
         print(f"Error extracting metadata: {e}")
         return []
 
-def build_cut_cmd(input_path, start_ms, end_ms, output_path, selected_track_ids=None, has_video=True, keyframe_index=None):
+def build_cut_cmd(
+    input_path,
+    start_ms,
+    end_ms,
+    output_path,
+    selected_track_ids=None,
+    has_video=True,
+    keyframe_index=None,
+    video_codec=None,
+):
     """
-    Builds the ffmpeg command for cutting video/audio or exporting subtitles.
-    Returns the command list.
+    Builds the ffmpeg command for cutting video/audio, remuxing containers,
+    or exporting subtitles. Returns the command list.
     """
     input_path = _safe_local_path(input_path)
     output_path = _safe_local_path(output_path)
@@ -329,6 +338,7 @@ def build_cut_cmd(input_path, start_ms, end_ms, output_path, selected_track_ids=
     
     has_range = (start_ms is not None and end_ms is not None and (start_ms > 0 or end_ms > 0))
     out_ext = os.path.splitext(output_path)[1].lower()
+    is_mp4_family = out_ext in [".mp4", ".mov", ".m4v"]
     
     # Only add -ss and -to if a valid range is provided
     if has_range:
@@ -366,13 +376,20 @@ def build_cut_cmd(input_path, start_ms, end_ms, output_path, selected_track_ids=
             cmd.extend(["-avoid_negative_ts", "make_zero"])
     else:
         cmd.extend(["-c", "copy"])
+        if has_video and is_mp4_family:
+            codec_lower = (video_codec or "").strip().lower()
+            if codec_lower in ("hevc", "h265", "h.265"):
+                cmd.extend(["-tag:v", "hvc1"])
+            elif codec_lower in ("h264", "avc", "avc1"):
+                cmd.extend(["-tag:v", "avc1"])
+            cmd.extend(["-strict", "unofficial", "-movflags", "+faststart"])
         if has_range:
             cmd.extend(["-avoid_negative_ts", "make_zero"])
         
     cmd.append(output_path)
     return cmd
 
-def build_merge_cmd(input_files, output_path):
+def build_merge_cmd(input_files, output_path, has_video=True, video_codec=None):
     """
     Builds the ffmpeg command for merging multiple video files.
     Returns (cmd_list, list_file_path) or (None, error_msg).
@@ -412,6 +429,7 @@ def build_merge_cmd(input_files, output_path):
         return None, f"Failed to create concat list file: {e}"
 
     out_ext = os.path.splitext(output_path)[1].lower()
+    is_mp4_family = out_ext in [".mp4", ".mov", ".m4v"]
     cmd = [
         resolve_bin("ffmpeg"),
         "-y",
@@ -422,6 +440,14 @@ def build_merge_cmd(input_files, output_path):
     if out_ext == ".mks":
         cmd.extend(["-c", "copy", "-f", "matroska", output_path])
     else:
-        cmd.extend(["-c", "copy", output_path])
+        cmd.extend(["-c", "copy"])
+        if has_video and is_mp4_family:
+            codec_lower = (video_codec or "").strip().lower()
+            if codec_lower in ("hevc", "h265", "h.265"):
+                cmd.extend(["-tag:v", "hvc1"])
+            elif codec_lower in ("h264", "avc", "avc1"):
+                cmd.extend(["-tag:v", "avc1"])
+            cmd.extend(["-strict", "unofficial", "-movflags", "+faststart"])
+        cmd.append(output_path)
 
     return cmd, list_file_path

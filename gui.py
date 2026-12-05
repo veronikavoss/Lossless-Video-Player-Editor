@@ -3119,21 +3119,16 @@ class MainWindow(QMainWindow):
             self.merge_checkbox.setEnabled(False)
             self.merge_checkbox.setChecked(False)
             
-            # 구간 자르기가 없을 경우, 트랙 선택창 변화(일부 해제) 감지
-            all_checked = True
-            any_checked = False
-            for row in range(self.tracks_table.rowCount()):
-                chk_item = self.tracks_table.item(row, 0)
-                if chk_item:
-                    is_checked = (chk_item.checkState() == Qt.CheckState.Checked)
-                    if not is_checked:
-                        all_checked = False
-                    else:
-                        any_checked = True
-            
-            # 모두 선택된 상태가 아니고(변경점 있음) 최소 하나라도 선택(추출)되었다면
-            if not all_checked and any_checked:
+            # 파일이 로드되었고 최소 하나 이상의 트랙이 선택되어 있으면 컨테이너 리먹싱/내보내기 활성화
+            row_count = self.tracks_table.rowCount()
+            if row_count == 0:
                 ready = True
+            else:
+                for row in range(row_count):
+                    chk_item = self.tracks_table.item(row, 0)
+                    if chk_item and chk_item.checkState() == Qt.CheckState.Checked:
+                        ready = True
+                        break
 
         self.export_btn.setEnabled(ready)
         self.export_btn.setText(tr("btn_export"))
@@ -3410,6 +3405,7 @@ class MainWindow(QMainWindow):
             
         has_segments = len(self.segments) > 0
         has_track_changes = False
+        selected_tracks = []
         selected_track_ids = []
         selected_track_types = []
         selected_track_codecs = []
@@ -3427,16 +3423,20 @@ class MainWindow(QMainWindow):
                     if not is_checked: has_track_changes = True
                     if is_checked:
                         any_checked = True
-                        selected_track_ids.append(id_item.data(Qt.ItemDataRole.UserRole))
+                        tid = id_item.data(Qt.ItemDataRole.UserRole)
+                        selected_track_ids.append(tid)
+                        raw_t = ""
                         if type_item:
                             raw_t = type_item.data(Qt.ItemDataRole.UserRole)
                             if not raw_t:
                                 txt = type_item.text()
                                 raw_t = "video" if txt in ["비디오", "Video", "動画", "视频"] else "audio" if txt in ["오디오", "Audio", "音声", "音频"] else "subtitle" if txt in ["자막", "Subtitle", "字幕"] else txt
                             selected_track_types.append(raw_t)
-                        if codec_item: selected_track_codecs.append(codec_item.text().lower())
+                        codec_val = codec_item.text().lower() if codec_item else ""
+                        if codec_item: selected_track_codecs.append(codec_val)
+                        selected_tracks.append((tid, raw_t, codec_val))
 
-        if not self.file_path or (not has_segments and not (has_track_changes and any_checked)):
+        if not self.file_path or (not has_segments and self.tracks_table.rowCount() > 0 and not any_checked):
             return
 
         dir_name = os.path.dirname(self.file_path)
@@ -3487,10 +3487,16 @@ class MainWindow(QMainWindow):
                 ext = ".mka"
                 file_filter = f"{tr('filter_merge_media')} (*.mka *.mkv);;{tr('filter_all_files')} (*.*)"
         else:
-            file_filter = f"{tr('filter_video_files')} (*{original_ext});;{tr('filter_all_files')} (*.*)"
+            if original_ext == ".mp4":
+                file_filter = f"MP4 (*.mp4);;MKV (*.mkv);;MOV (*.mov);;{tr('filter_all_files')} (*.*)"
+            elif original_ext == ".mkv":
+                file_filter = f"MKV (*.mkv);;MP4 (*.mp4);;MOV (*.mov);;{tr('filter_all_files')} (*.*)"
+            else:
+                file_filter = f"{tr('filter_video_files')} (*{original_ext});;MP4 (*.mp4);;MKV (*.mkv);;{tr('filter_all_files')} (*.*)"
         
         if not has_segments:
-            default_output = os.path.join(dir_name, f"{base_name}_extracted{ext}")
+            suffix = "extracted" if has_track_changes else "remux"
+            default_output = os.path.join(dir_name, f"{base_name}_{suffix}{ext}")
         else:
             default_output = os.path.join(dir_name, f"{base_name}_cut{ext}")
 
@@ -3507,6 +3513,10 @@ class MainWindow(QMainWindow):
                     output_ext = ext
                 output_path += output_ext
 
+            if os.path.abspath(output_path) == os.path.abspath(self.file_path):
+                QMessageBox.warning(self, tr("dialog_warn_title"), tr("dialog_warn_same_file"))
+                return
+
             # Validate PGS to text subtitle conflict
             if is_subtitle_export and output_ext.lower() in [".srt", ".vtt", ".ass", ".ssa"]:
                 has_pgs = any("pgs" in c or "sup" in c or "dvd" in c for c in selected_track_codecs)
@@ -3522,6 +3532,14 @@ class MainWindow(QMainWindow):
             total = len(process_segments)
             do_merge = self.merge_checkbox.isChecked() and total > 1
             has_video = ("video" in selected_track_types) or (len(selected_track_types) == 0)
+            selected_video_codec = next((c for _, t, c in selected_tracks if t == "video"), None)
+
+            # MP4 계열 컨테이너로 비디오 내보내기 시 TV/플레이어 호환을 위해 비디오·오디오 트랙만 추출
+            export_track_ids = selected_track_ids
+            if has_video and output_ext.lower() in [".mp4", ".mov", ".m4v"] and selected_tracks:
+                av_ids = [tid for tid, t, _ in selected_tracks if t in ("video", "audio")]
+                if av_ids:
+                    export_track_ids = av_ids
             
             tasks = []
             generated_files = []
@@ -3545,9 +3563,10 @@ class MainWindow(QMainWindow):
                     start_idx,
                     end_idx,
                     current_output,
-                    selected_track_ids,
+                    export_track_ids if export_track_ids else None,
                     has_video=has_video,
                     keyframe_index=self.keyframe_index,
+                    video_codec=selected_video_codec,
                 )
                 task_desc = tr("task_export_sub") if is_subtitle_export else tr("task_export_part", curr=i+1, total=total)
                 tasks.append({
@@ -3559,7 +3578,12 @@ class MainWindow(QMainWindow):
                 
             if do_merge:
                 merged_output_path = output_path
-                merge_cmd, lst_file = video_cutter.build_merge_cmd(generated_files, merged_output_path)
+                merge_cmd, lst_file = video_cutter.build_merge_cmd(
+                    generated_files,
+                    merged_output_path,
+                    has_video=has_video,
+                    video_codec=selected_video_codec,
+                )
                 tasks.append({
                     'cmd': merge_cmd,
                     'desc': tr("task_merge_parts"),
