@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                                QHBoxLayout, QPushButton, QSlider, QLabel, QFileDialog, QMessageBox, QStyle, QStyleOptionSlider, QListWidget, QListWidgetItem, QAbstractItemView,
                                QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QComboBox, QLineEdit, QStyledItemDelegate, QStyleOptionViewItem, QFrame, QProgressDialog, QMenu, QStatusBar, QSizePolicy, QDialog)
 from PySide6.QtCore import Qt, QTime, QPoint, QRect, QRectF, Signal, QObject, QEvent, QSize, QTimer, QThread
-from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QShortcut, QKeySequence, QPixmap, QImage, QCursor, QRegion, QLinearGradient
+from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QShortcut, QKeySequence, QPixmap, QImage, QCursor, QRegion, QLinearGradient, QFontMetrics
 from PySide6.QtSvg import QSvgRenderer
 import mpv
 import video_cutter
@@ -932,6 +932,8 @@ class _TrackRowDelegate(QStyledItemDelegate):
 
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
+        if col > 0:
+            opt.rect = opt.rect.adjusted(4, 0, -4, 0)
         opt.state &= ~QStyle.StateFlag.State_Selected
         opt.state &= ~QStyle.StateFlag.State_HasFocus
         opt.state &= ~QStyle.StateFlag.State_MouseOver
@@ -1536,16 +1538,8 @@ class MainWindow(QMainWindow):
         self.tracks_table.setMouseTracking(True)
         self.tracks_table.viewport().setMouseTracking(True)
         self.tracks_table.setColumnWidth(self.COL_SELECT, 24) # 체크박스 중앙 정렬용 적절한 폭
-        self.tracks_table.setColumnWidth(self.COL_TYPE, 52)
-        self.tracks_table.setColumnWidth(self.COL_CODEC, 86)
-        self.tracks_table.setColumnWidth(self.COL_CHANNELS, 82)
-        self.tracks_table.setColumnWidth(self.COL_COPY, 65)
-        self.tracks_table.setColumnWidth(self.COL_LANG, 50)
-        self.tracks_table.setColumnWidth(self.COL_NAME, 155)
-        self.tracks_table.setColumnWidth(self.COL_ID, 58)
-        self.tracks_table.setColumnWidth(self.COL_DEFAULT, 65)
-        self.tracks_table.setColumnWidth(self.COL_FORCED, 88)
         header.setSectionResizeMode(self.COL_SELECT, QHeaderView.ResizeMode.Fixed)
+        self._fit_tracks_table_columns()
         self.tracks_table.verticalHeader().setDefaultSectionSize(28)
 
         self.track_row_delegate = _TrackRowDelegate(self.tracks_table)
@@ -1596,7 +1590,7 @@ class MainWindow(QMainWindow):
             QTableWidget::item {{
                 background-color: transparent;
                 border: none;
-                padding: 0px 4px;
+                padding: 0px;
                 color: #e8e8e8;
             }}
             QTableWidget::item:selected, QTableWidget::item:selected:active, QTableWidget::item:selected:!active {{
@@ -1849,6 +1843,7 @@ class MainWindow(QMainWindow):
             tr("col_forced"),
             ""
         ])
+        self._fit_tracks_table_columns()
         
         # Update Table item texts & row action buttons
         if getattr(self, 'track_entries', None):
@@ -1968,7 +1963,24 @@ class MainWindow(QMainWindow):
             self.toggle_true_fullscreen()
 
     def eventFilter(self, obj, event):
-        if self._is_true_fullscreen and event.type() == QEvent.Type.MouseMove:
+        etype = event.type()
+        active_ed = getattr(self, '_active_cell_editor', None)
+        if active_ed and not active_ed.get("done"):
+            editor = active_ed.get("editor")
+            if etype == QEvent.Type.MouseButtonPress and editor is not None:
+                if isinstance(obj, QWidget) and obj is not editor and not editor.isAncestorOf(obj):
+                    gpos = (
+                        event.globalPosition().toPoint()
+                        if hasattr(event, "globalPosition")
+                        else (event.globalPos() if hasattr(event, "globalPos") else QCursor.pos())
+                    )
+                    ed_rect = QRect(editor.mapToGlobal(QPoint(0, 0)), editor.size())
+                    if not ed_rect.contains(gpos):
+                        self._close_active_cell_editor(commit=True)
+            elif etype == QEvent.Type.WindowDeactivate:
+                self._close_active_cell_editor(commit=True)
+
+        if self._is_true_fullscreen and etype == QEvent.Type.MouseMove:
             if hasattr(event, "globalPosition"):
                 global_pos = event.globalPosition().toPoint()
             else:
@@ -3498,6 +3510,36 @@ class MainWindow(QMainWindow):
         self.check_export_ready()
         self.statusBar().showMessage(tr("status_inverse"))
 
+    def _fit_tracks_table_columns(self):
+        if not hasattr(self, 'tracks_table'):
+            return
+        header = self.tracks_table.horizontalHeader()
+        font = header.font()
+        font.setBold(True)
+        fm = QFontMetrics(font)
+        cell_fm = QFontMetrics(self.tracks_table.font())
+        min_widths = {
+            self.COL_TYPE: max(
+                76,
+                cell_fm.horizontalAdvance(tr("type_video")) + 24,
+                cell_fm.horizontalAdvance(tr("type_audio")) + 24,
+                cell_fm.horizontalAdvance(tr("type_sub")) + 24,
+            ),
+            self.COL_CODEC: 105,
+            self.COL_CHANNELS: 102,
+            self.COL_COPY: 85,
+            self.COL_LANG: 65,
+            self.COL_NAME: 220,
+            self.COL_ID: 70,
+            self.COL_DEFAULT: 90,
+            self.COL_FORCED: 120,
+        }
+        for col, base_w in min_widths.items():
+            h_item = self.tracks_table.horizontalHeaderItem(col)
+            h_text = h_item.text() if h_item else ""
+            text_w = fm.horizontalAdvance(h_text) + 26 if h_text else 0
+            self.tracks_table.setColumnWidth(col, max(base_w, text_w))
+
     def _set_track_hovered_row(self, row):
         if hasattr(self, 'track_row_delegate') and self.track_row_delegate.hovered_row != row:
             self.track_row_delegate.set_hovered_row(row)
@@ -3910,8 +3952,10 @@ class MainWindow(QMainWindow):
         self.check_export_ready()
         self.statusBar().showMessage(tr("status_track_removed"))
 
-    def _close_active_cell_editor(self, commit=True):
+    def _close_active_cell_editor(self, commit=True, expected_state=None):
         state = getattr(self, '_active_cell_editor', None)
+        if expected_state is not None and state is not expected_state:
+            return
         if not state or state.get("done"):
             self._set_shortcuts_enabled(True)
             return
@@ -3920,6 +3964,7 @@ class MainWindow(QMainWindow):
         row = state["row"]
         col = state["col"]
         editor = state["editor"]
+        editor.blockSignals(True)
         if commit and 0 <= row < len(self.track_entries):
             new_val = editor.text().strip() if col == self.COL_LANG else editor.text()
             entry = self.track_entries[row]
@@ -3935,6 +3980,7 @@ class MainWindow(QMainWindow):
                 item.setText(new_val)
         if 0 <= row < self.tracks_table.rowCount():
             self.tracks_table.removeCellWidget(row, col)
+        editor.deleteLater()
         self._set_shortcuts_enabled(True)
 
     def _open_inline_editor(self, row, col):
@@ -3950,7 +3996,7 @@ class MainWindow(QMainWindow):
         )
         esc_filter = _InlineEditEscFilter(self, editor)
         editor.installEventFilter(esc_filter)
-        self._active_cell_editor = {
+        state = {
             "row": row,
             "col": col,
             "orig": init_text,
@@ -3958,12 +4004,16 @@ class MainWindow(QMainWindow):
             "esc_filter": esc_filter,
             "done": False,
         }
+        self._active_cell_editor = state
         self._set_shortcuts_enabled(False)
-        editor.returnPressed.connect(lambda: self._close_active_cell_editor(commit=True))
-        editor.editingFinished.connect(lambda: self._close_active_cell_editor(commit=True))
+        item = self.tracks_table.item(row, col)
+        if item:
+            self.tracks_table.scrollToItem(item)
         self.tracks_table.setCellWidget(row, col, editor)
-        editor.setFocus()
+        editor.setFocus(Qt.FocusReason.MouseFocusReason)
         editor.selectAll()
+        editor.returnPressed.connect(lambda s=state: self._close_active_cell_editor(commit=True, expected_state=s))
+        editor.editingFinished.connect(lambda s=state: self._close_active_cell_editor(commit=True, expected_state=s))
 
     def on_track_cell_double_clicked(self, row, col):
         if not (0 <= row < len(self.track_entries)):
