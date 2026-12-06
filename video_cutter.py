@@ -309,6 +309,8 @@ def get_media_tracks(file_path):
                 'type': stream.get('codec_type', 'Unknown'),
                 'language': stream.get('tags', {}).get('language', 'und'),
                 'title': stream.get('tags', {}).get('title', ''),
+                'channels': int(stream.get('channels', 0) or 0),
+                'channel_layout': stream.get('channel_layout', ''),
                 'default': stream.get('disposition', {}).get('default', 0) == 1,
                 'forced': stream.get('disposition', {}).get('forced', 0) == 1
             }
@@ -319,6 +321,33 @@ def get_media_tracks(file_path):
         return []
 
 FASTSTART_MAX_BYTES = 500 * 1024 * 1024  # 500 MB: avoid slow 2nd-pass rewrite on large files/HDDs
+MP4_INCOMPATIBLE_AUDIO_CODECS = {"flac", "dts", "truehd", "mlp", "vorbis", "opus"}
+SUPPORTED_AUDIO_EXTENSIONS = {
+    ".aac", ".m4a", ".eac3", ".ec3", ".ac3", ".flac", ".dts", ".dtshd",
+    ".wav", ".mp3", ".ogg", ".opus", ".mka", ".thd", ".mlp", ".wma",
+}
+
+
+def _append_audio_encode_opts(cmd, out_a_idx, mode, channels=0):
+    """Appends per-output-stream audio encoder flags to an ffmpeg command list."""
+    mode = (mode or "copy").lower()
+    ch = int(channels or 0)
+    if mode == "eac3":
+        cmd.extend([f"-c:a:{out_a_idx}", "eac3", f"-b:a:{out_a_idx}", "640k"])
+        if ch > 6:
+            cmd.extend([f"-ac:a:{out_a_idx}", "6"])
+    elif mode == "ac3":
+        cmd.extend([f"-c:a:{out_a_idx}", "ac3", f"-b:a:{out_a_idx}", "640k"])
+        if ch > 6:
+            cmd.extend([f"-ac:a:{out_a_idx}", "6"])
+    elif mode == "aac":
+        cmd.extend([f"-c:a:{out_a_idx}", "aac", f"-b:a:{out_a_idx}", "384k"])
+
+
+def is_mp4_incompatible_audio(codec_name):
+    """Returns True if the audio codec is incompatible with standard MP4/TV playback."""
+    c = (codec_name or "").strip().lower()
+    return c in MP4_INCOMPATIBLE_AUDIO_CODECS or c.startswith("pcm_")
 
 
 def _should_use_faststart(input_paths, start_ms=None, end_ms=None, total_duration_ms=None):
@@ -360,7 +389,11 @@ def build_cut_cmd(
     keyframe_index=None,
     video_codec=None,
     total_duration_ms=None,
-    faststart=None,
+    faststart=False,
+    audio_conversions=None,
+    track_types=None,
+    track_channels=None,
+    track_specs=None,
 ):
     """
     Builds the ffmpeg command for cutting video/audio, remuxing containers,
@@ -374,6 +407,8 @@ def build_cut_cmd(
     out_ext = os.path.splitext(output_path)[1].lower()
     is_mp4_family = out_ext in [".mp4", ".mov", ".m4v"]
     
+    start_str = None
+    end_str = None
     # Only add -ss and -to if a valid range is provided
     if has_range:
         effective_start_ms = start_ms
@@ -388,8 +423,28 @@ def build_cut_cmd(
         cmd.extend(["-ss", start_str, "-to", end_str])
         
     cmd.extend(["-i", input_path])
-    
-    if selected_track_ids is not None:
+
+    ext_input_map = {}
+    if track_specs is not None:
+        ext_inputs = []
+        for spec in track_specs:
+            sp = spec.get("source_path")
+            if sp:
+                abs_sp = _safe_local_path(sp)
+                if abs_sp != input_path and abs_sp not in ext_input_map:
+                    ext_input_map[abs_sp] = 1 + len(ext_inputs)
+                    ext_inputs.append(abs_sp)
+        for ext_p in ext_inputs:
+            if has_range:
+                cmd.extend(["-ss", start_str, "-to", end_str])
+            cmd.extend(["-i", ext_p])
+
+        for spec in track_specs:
+            sp = spec.get("source_path")
+            abs_sp = _safe_local_path(sp) if sp else None
+            in_idx = 0 if (not abs_sp or abs_sp == input_path) else ext_input_map[abs_sp]
+            cmd.extend(["-map", f"{in_idx}:{spec['source_stream_id']}"])
+    elif selected_track_ids is not None:
         for track_id in selected_track_ids:
             cmd.extend(["-map", f"0:{track_id}"])
     else:
@@ -410,6 +465,55 @@ def build_cut_cmd(
             cmd.extend(["-avoid_negative_ts", "make_zero"])
     else:
         cmd.extend(["-c", "copy", "-max_muxing_queue_size", "4096"])
+        if track_specs is not None:
+            out_a_idx = 0
+            for out_idx, spec in enumerate(track_specs):
+                if spec.get("type") == "audio":
+                    mode = (spec.get("mode") or "copy").lower()
+                    if mode != "copy":
+                        _append_audio_encode_opts(cmd, out_a_idx, mode, spec.get("channels", 0))
+                    out_a_idx += 1
+
+                title = spec.get("title")
+                if title is not None:
+                    cmd.extend([f"-metadata:s:{out_idx}", f"title={title}"])
+                    if is_mp4_family and title:
+                        cmd.extend([f"-metadata:s:{out_idx}", f"handler_name={title}"])
+
+                lang = (spec.get("language") or "").strip()
+                if lang:
+                    cmd.extend([f"-metadata:s:{out_idx}", f"language={lang}"])
+
+                is_def = bool(spec.get("default"))
+                is_forced = bool(spec.get("forced"))
+                if is_def and is_forced:
+                    disp = "default+forced"
+                elif is_def:
+                    disp = "default"
+                elif is_forced:
+                    disp = "forced"
+                else:
+                    disp = "0"
+                cmd.extend([f"-disposition:{out_idx}", disp])
+        else:
+            audio_conversions = audio_conversions or {}
+            track_types = track_types or {}
+            track_channels = track_channels or {}
+            if audio_conversions:
+                if selected_track_ids is not None:
+                    mapped_audio_ids = [
+                        tid for tid in selected_track_ids
+                        if track_types.get(tid) == "audio" or (not track_types and tid in audio_conversions)
+                    ]
+                elif track_types:
+                    mapped_audio_ids = [tid for tid in sorted(track_types.keys()) if track_types.get(tid) == "audio"]
+                else:
+                    mapped_audio_ids = sorted(audio_conversions.keys())
+
+                for out_a_idx, tid in enumerate(mapped_audio_ids):
+                    mode = (audio_conversions.get(tid) or "copy").lower()
+                    if mode != "copy":
+                        _append_audio_encode_opts(cmd, out_a_idx, mode, track_channels.get(tid, 0))
         if has_video and is_mp4_family:
             codec_lower = (video_codec or "").strip().lower()
             if codec_lower in ("hevc", "h265", "h.265"):
@@ -417,12 +521,7 @@ def build_cut_cmd(
             elif codec_lower in ("h264", "avc", "avc1"):
                 cmd.extend(["-tag:v", "avc1"])
             cmd.extend(["-strict", "unofficial"])
-            use_faststart = (
-                faststart
-                if faststart is not None
-                else _should_use_faststart([input_path], start_ms, end_ms, total_duration_ms)
-            )
-            if use_faststart:
+            if faststart:
                 cmd.extend(["-movflags", "+faststart"])
         if has_range:
             cmd.extend(["-avoid_negative_ts", "make_zero"])
@@ -430,7 +529,7 @@ def build_cut_cmd(
     cmd.append(output_path)
     return cmd
 
-def build_merge_cmd(input_files, output_path, has_video=True, video_codec=None, faststart=None):
+def build_merge_cmd(input_files, output_path, has_video=True, video_codec=None, faststart=False):
     """
     Builds the ffmpeg command for merging multiple video files.
     Returns (cmd_list, list_file_path) or (None, error_msg).
@@ -489,12 +588,7 @@ def build_merge_cmd(input_files, output_path, has_video=True, video_codec=None, 
             elif codec_lower in ("h264", "avc", "avc1"):
                 cmd.extend(["-tag:v", "avc1"])
             cmd.extend(["-strict", "unofficial"])
-            use_faststart = (
-                faststart
-                if faststart is not None
-                else _should_use_faststart(normalized_files)
-            )
-            if use_faststart:
+            if faststart:
                 cmd.extend(["-movflags", "+faststart"])
         cmd.append(output_path)
 

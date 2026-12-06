@@ -24,7 +24,7 @@ ASSETS_DIR = os.path.join(BASE_DIR, "assets").replace("\\", "/")
 
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QHBoxLayout, QPushButton, QSlider, QLabel, QFileDialog, QMessageBox, QStyle, QStyleOptionSlider, QListWidget, QListWidgetItem, QAbstractItemView,
-                               QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QFrame, QProgressDialog, QMenu, QStatusBar, QSizePolicy, QDialog)
+                               QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QComboBox, QLineEdit, QFrame, QProgressDialog, QMenu, QStatusBar, QSizePolicy, QDialog)
 from PySide6.QtCore import Qt, QTime, QPoint, QRect, QRectF, Signal, QObject, QEvent, QSize, QTimer, QThread
 from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QShortcut, QKeySequence, QPixmap, QImage, QCursor, QRegion
 from PySide6.QtSvg import QSvgRenderer
@@ -876,7 +876,31 @@ class ExportWorker(QThread):
                 pass
 
 
+class _InlineEditEscFilter(QObject):
+    """Handles Escape key on inline table QLineEdit to cancel without affecting main window shortcuts."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self.main_window._close_active_cell_editor(commit=False)
+            return True
+        return super().eventFilter(obj, event)
+
+
 class MainWindow(QMainWindow):
+    COL_SELECT = 0
+    COL_TYPE = 1
+    COL_CODEC = 2
+    COL_CHANNELS = 3
+    COL_COPY = 4
+    COL_LANG = 5
+    COL_NAME = 6
+    COL_ID = 7
+    COL_DEFAULT = 8
+    COL_FORCED = 9
+
     def __init__(self):
         super().__init__()
         init_language()
@@ -1370,10 +1394,70 @@ class MainWindow(QMainWindow):
         # Tracks Table Widget Header
         self.tracks_header_layout = QHBoxLayout()
         self.tracks_header_layout.setContentsMargins(0, 0, 0, 0)
+        self.tracks_header_layout.setSpacing(6)
         
         self.tracks_label = QLabel(tr("label_tracks"))
         self.tracks_label.setStyleSheet("color: gold; font-weight: bold; margin-top: 4px; margin-bottom: 4px;")
         self.tracks_header_layout.addWidget(self.tracks_label)
+
+        track_tool_btn_style = """
+            QPushButton {
+                background-color: #383838; color: #e0e0e0; border: 1px solid #555555;
+                border-radius: 3px; padding: 1px 7px; font-size: 11px;
+            }
+            QPushButton:hover:enabled {
+                background-color: #4a4a4a; border-color: #888888; color: #ffffff;
+            }
+            QPushButton:pressed:enabled { background-color: #2e2e2e; }
+            QPushButton:disabled {
+                background-color: #2c2c2c; color: #666666; border-color: #3d3d3d;
+            }
+        """
+
+        self.btn_track_up = QPushButton(tr("btn_track_up"))
+        self.btn_track_up.setFixedSize(24, 20)
+        self.btn_track_up.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_track_up.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_track_up.setStyleSheet(track_tool_btn_style)
+        self.btn_track_up.setToolTip(tr("tooltip_track_up"))
+        self.btn_track_up.clicked.connect(lambda: self.move_track_row(-1))
+        self.tracks_header_layout.addWidget(self.btn_track_up)
+
+        self.btn_track_down = QPushButton(tr("btn_track_down"))
+        self.btn_track_down.setFixedSize(24, 20)
+        self.btn_track_down.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_track_down.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_track_down.setStyleSheet(track_tool_btn_style)
+        self.btn_track_down.setToolTip(tr("tooltip_track_down"))
+        self.btn_track_down.clicked.connect(lambda: self.move_track_row(1))
+        self.tracks_header_layout.addWidget(self.btn_track_down)
+
+        self.btn_track_clone_audio = QPushButton(tr("btn_track_clone_audio"))
+        self.btn_track_clone_audio.setFixedHeight(20)
+        self.btn_track_clone_audio.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_track_clone_audio.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_track_clone_audio.setStyleSheet(track_tool_btn_style)
+        self.btn_track_clone_audio.setToolTip(tr("tooltip_track_clone_audio"))
+        self.btn_track_clone_audio.clicked.connect(self.on_clone_audio_btn_clicked)
+        self.tracks_header_layout.addWidget(self.btn_track_clone_audio)
+
+        self.btn_track_add_audio = QPushButton(tr("btn_track_add_audio"))
+        self.btn_track_add_audio.setFixedHeight(20)
+        self.btn_track_add_audio.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_track_add_audio.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_track_add_audio.setStyleSheet(track_tool_btn_style)
+        self.btn_track_add_audio.setToolTip(tr("tooltip_track_add_audio"))
+        self.btn_track_add_audio.clicked.connect(self.open_external_audio_dialog)
+        self.tracks_header_layout.addWidget(self.btn_track_add_audio)
+
+        self.btn_track_remove = QPushButton(tr("btn_track_remove"))
+        self.btn_track_remove.setFixedHeight(20)
+        self.btn_track_remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_track_remove.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_track_remove.setStyleSheet(track_tool_btn_style)
+        self.btn_track_remove.setToolTip(tr("tooltip_track_remove"))
+        self.btn_track_remove.clicked.connect(self.remove_selected_track_row)
+        self.tracks_header_layout.addWidget(self.btn_track_remove)
         
         self.tracks_header_layout.addStretch()
         
@@ -1397,9 +1481,11 @@ class MainWindow(QMainWindow):
         
         self.bottom_panel_layout.addLayout(self.tracks_header_layout)
         
-        self.tracks_table = QTableWidget(0, 9)
+        self.tracks_table = QTableWidget(0, 10)
         self.tracks_table.setHorizontalHeaderLabels([
-            tr("col_select"), tr("col_type"), tr("col_codec"), tr("col_copy"), tr("col_lang"), tr("col_name"), tr("col_id"), tr("col_default"), tr("col_forced")
+            tr("col_select"), tr("col_type"), tr("col_codec"), tr("col_channels"),
+            tr("col_copy"), tr("col_lang"), tr("col_name"), tr("col_id"),
+            tr("col_default"), tr("col_forced")
         ])
         
         # Header configuration
@@ -1408,11 +1494,20 @@ class MainWindow(QMainWindow):
         header.setStretchLastSection(True)
         self.tracks_table.verticalHeader().setVisible(False)
         self.tracks_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tracks_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tracks_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tracks_table.setShowGrid(True)
-        self.tracks_table.setColumnWidth(0, 24) # 체크박스 중앙 정렬용 적절한 폭
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.tracks_table.verticalHeader().setDefaultSectionSize(24) # 셀 높이 압축
+        self.tracks_table.setColumnWidth(self.COL_SELECT, 24) # 체크박스 중앙 정렬용 적절한 폭
+        self.tracks_table.setColumnWidth(self.COL_TYPE, 55)
+        self.tracks_table.setColumnWidth(self.COL_CODEC, 65)
+        self.tracks_table.setColumnWidth(self.COL_CHANNELS, 85)
+        self.tracks_table.setColumnWidth(self.COL_COPY, 145)
+        self.tracks_table.setColumnWidth(self.COL_LANG, 55)
+        self.tracks_table.setColumnWidth(self.COL_NAME, 160)
+        self.tracks_table.setColumnWidth(self.COL_ID, 65)
+        self.tracks_table.setColumnWidth(self.COL_DEFAULT, 65)
+        header.setSectionResizeMode(self.COL_SELECT, QHeaderView.ResizeMode.Fixed)
+        self.tracks_table.verticalHeader().setDefaultSectionSize(26) # 콤보박스 포함 셀 높이
         
         self._updating_all_tracks = False
         
@@ -1430,8 +1525,11 @@ class MainWindow(QMainWindow):
         # Schedule initial positioning
         QTimer.singleShot(50, self.update_header_widgets_geometry)
         
-        self.tracks_table.itemChanged.connect(self.update_header_checkbox_state)
-        self.tracks_table.itemChanged.connect(self.check_export_ready)
+        self.tracks_table.itemChanged.connect(self.on_track_item_changed)
+        self.tracks_table.cellDoubleClicked.connect(self.on_track_cell_double_clicked)
+        self.tracks_table.itemSelectionChanged.connect(self.update_track_toolbar_buttons)
+        self.tracks_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tracks_table.customContextMenuRequested.connect(self.show_tracks_context_menu)
         
         self.tracks_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         
@@ -1566,6 +1664,11 @@ class MainWindow(QMainWindow):
         self._last_polled_pos_ms = -1
         self._pending_seek_ms = None
         self._pending_seek_ts = 0.0
+        self.track_entries = []
+        self._track_uid_seq = 0
+        self._tracks_reordered_or_edited = False
+        self._active_cell_editor = None
+        self.update_track_toolbar_buttons()
         
         # Setup Hover Filter Class with QPixmap Colorization
         class IconColorizeHoverFilter(QObject):
@@ -1673,6 +1776,16 @@ class MainWindow(QMainWindow):
             self.segments_label.setText(tr("label_segments"))
             
         self.tracks_label.setText(tr("label_tracks"))
+        self.btn_track_up.setText(tr("btn_track_up"))
+        self.btn_track_up.setToolTip(tr("tooltip_track_up"))
+        self.btn_track_down.setText(tr("btn_track_down"))
+        self.btn_track_down.setToolTip(tr("tooltip_track_down"))
+        self.btn_track_clone_audio.setText(tr("btn_track_clone_audio"))
+        self.btn_track_clone_audio.setToolTip(tr("tooltip_track_clone_audio"))
+        self.btn_track_add_audio.setText(tr("btn_track_add_audio"))
+        self.btn_track_add_audio.setToolTip(tr("tooltip_track_add_audio"))
+        self.btn_track_remove.setText(tr("btn_track_remove"))
+        self.btn_track_remove.setToolTip(tr("tooltip_track_remove"))
         self.merge_queue_label.setText(tr("label_merge_queue"))
         
         # 4. Tracks Table Headers
@@ -1680,6 +1793,7 @@ class MainWindow(QMainWindow):
             tr("col_select"),
             tr("col_type"),
             tr("col_codec"),
+            tr("col_channels"),
             tr("col_copy"),
             tr("col_lang"),
             tr("col_name"),
@@ -1689,24 +1803,39 @@ class MainWindow(QMainWindow):
         ])
         
         # Update Table item texts
-        for row in range(self.tracks_table.rowCount()):
-            type_item = self.tracks_table.item(row, 1)
-            if type_item:
-                raw_type = type_item.data(Qt.ItemDataRole.UserRole)
-                if raw_type:
-                    lbl = tr("type_video") if raw_type == "video" else tr("type_audio") if raw_type == "audio" else tr("type_sub") if raw_type == "subtitle" else raw_type
-                    type_item.setText(lbl)
-            copy_item = self.tracks_table.item(row, 3)
-            if copy_item:
-                copy_item.setText(tr("yes"))
-            default_item = self.tracks_table.item(row, 7)
-            if default_item:
-                is_def = default_item.data(Qt.ItemDataRole.UserRole)
-                default_item.setText(tr("yes") if is_def else tr("no"))
-            forced_item = self.tracks_table.item(row, 8)
-            if forced_item:
-                is_forced = forced_item.data(Qt.ItemDataRole.UserRole)
-                forced_item.setText(tr("yes") if is_forced else tr("no"))
+        self._updating_all_tracks = True
+        try:
+            for row in range(self.tracks_table.rowCount()):
+                entry = self.track_entries[row] if row < len(self.track_entries) else None
+                type_item = self.tracks_table.item(row, self.COL_TYPE)
+                if type_item:
+                    raw_type = entry.get("type") if entry else type_item.data(Qt.ItemDataRole.UserRole)
+                    if raw_type:
+                        lbl = tr("type_video") if raw_type == "video" else tr("type_audio") if raw_type == "audio" else tr("type_sub") if raw_type == "subtitle" else raw_type
+                        type_item.setText(lbl)
+                copy_widget = self.tracks_table.cellWidget(row, self.COL_COPY)
+                if isinstance(copy_widget, QComboBox):
+                    for idx in range(copy_widget.count()):
+                        mode = copy_widget.itemData(idx)
+                        if mode:
+                            copy_widget.setItemText(idx, tr(f"audio_mode_{mode}"))
+                else:
+                    copy_item = self.tracks_table.item(row, self.COL_COPY)
+                    if copy_item:
+                        copy_item.setText(tr("yes"))
+                id_item = self.tracks_table.item(row, self.COL_ID)
+                if id_item and entry:
+                    id_item.setText(self._format_track_id_label(entry))
+                default_item = self.tracks_table.item(row, self.COL_DEFAULT)
+                if default_item:
+                    is_def = entry.get("default") if entry else default_item.data(Qt.ItemDataRole.UserRole)
+                    default_item.setText(tr("yes") if is_def else tr("no"))
+                forced_item = self.tracks_table.item(row, self.COL_FORCED)
+                if forced_item:
+                    is_forced = entry.get("forced") if entry else forced_item.data(Qt.ItemDataRole.UserRole)
+                    forced_item.setText(tr("yes") if is_forced else tr("no"))
+        finally:
+            self._updating_all_tracks = False
                 
         # 5. Segments List
         self.update_segments_list()
@@ -1805,10 +1934,16 @@ class MainWindow(QMainWindow):
         enter_shortcut = QShortcut(QKeySequence("Return"), self)
         enter_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
         enter_shortcut.activated.connect(self.exit_fullscreen_on_enter)
+        self.app_shortcuts.append(enter_shortcut)
         
         enter2_shortcut = QShortcut(QKeySequence("Enter"), self)
         enter2_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
         enter2_shortcut.activated.connect(self.exit_fullscreen_on_enter)
+        self.app_shortcuts.append(enter2_shortcut)
+
+    def _set_shortcuts_enabled(self, enabled):
+        for sc in getattr(self, 'app_shortcuts', []):
+            sc.setEnabled(bool(enabled))
         
     def exit_fullscreen_on_enter(self):
         if self._is_true_fullscreen:
@@ -1988,17 +2123,27 @@ class MainWindow(QMainWindow):
             self.update()
 
     def handle_dropped_files(self, file_paths):
-        valid_extensions = ['.mkv', '.mp4', '.avi']
-        valid_files = [f for f in file_paths if os.path.splitext(f)[1].lower() in valid_extensions]
-        
-        if not valid_files:
-            QMessageBox.warning(self, tr("dialog_unsupported_title"), tr("dialog_unsupported_msg"))
+        valid_video_exts = {'.mkv', '.mp4', '.avi'}
+        video_files = [f for f in file_paths if os.path.splitext(f)[1].lower() in valid_video_exts]
+        audio_files = [f for f in file_paths if os.path.splitext(f)[1].lower() in video_cutter.SUPPORTED_AUDIO_EXTENSIONS]
+
+        if video_files:
+            if len(video_files) == 1:
+                self.load_file(video_files[0])
+                if audio_files:
+                    self.add_external_audio_files(audio_files)
+            else:
+                self.load_multi_files(video_files)
             return
 
-        if len(valid_files) == 1:
-            self.load_file(valid_files[0])
-        else:
-            self.load_multi_files(valid_files)
+        if audio_files:
+            if getattr(self, 'file_path', None) and not getattr(self, 'is_multi_merge_mode', False):
+                self.add_external_audio_files(audio_files)
+            else:
+                QMessageBox.information(self, tr("dialog_warn_title"), tr("dialog_need_video_for_audio"))
+            return
+
+        QMessageBox.warning(self, tr("dialog_unsupported_title"), tr("dialog_unsupported_msg"))
 
     def open_file(self):
         file_dialog = QFileDialog(self)
@@ -2160,7 +2305,11 @@ class MainWindow(QMainWindow):
         self.slider.set_segments(self.segments)
         self.slider.set_current_selection(-1, -1)
         self.update_segments_list()
+        self._close_active_cell_editor(commit=False)
+        self.track_entries = []
+        self._tracks_reordered_or_edited = False
         self.tracks_table.setRowCount(0)
+        self.update_track_toolbar_buttons()
         self.check_export_ready()
         if hasattr(self, 'thumbnail_thread') and self.thumbnail_thread:
             self.thumbnail_thread.clear_cache()
@@ -3012,24 +3161,22 @@ class MainWindow(QMainWindow):
         self.delete_queue_item_by_obj(item)
         
     def filter_by_type(self, target_type):
+        self._close_active_cell_editor(commit=True)
         self._updating_all_tracks = True
         
         for row in range(self.tracks_table.rowCount()):
-            item = self.tracks_table.item(row, 0)
-            type_item = self.tracks_table.item(row, 1)
+            item = self.tracks_table.item(row, self.COL_SELECT)
+            type_item = self.tracks_table.item(row, self.COL_TYPE)
             if item and type_item:
                 raw_type = type_item.data(Qt.ItemDataRole.UserRole)
                 if not raw_type:
                     txt = type_item.text()
                     raw_type = "video" if txt in ["비디오", "Video", "動画", "视频"] else "audio" if txt in ["오디오", "Audio", "音声", "音频"] else "subtitle" if txt in ["자막", "Subtitle", "字幕"] else txt
                     
-                if target_type == "all":
-                    item.setCheckState(Qt.CheckState.Checked)
-                else:
-                    if raw_type == target_type:
-                        item.setCheckState(Qt.CheckState.Checked)
-                    else:
-                        item.setCheckState(Qt.CheckState.Unchecked)
+                checked = (target_type == "all") or (raw_type == target_type)
+                item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                if 0 <= row < len(self.track_entries):
+                    self.track_entries[row]["checked"] = checked
                         
         self._updating_all_tracks = False
         self.update_header_checkbox_state()
@@ -3085,15 +3232,29 @@ class MainWindow(QMainWindow):
         self.header_checkbox.blockSignals(False)
 
     def toggle_all_tracks(self, state):
+        self._close_active_cell_editor(commit=True)
         self._updating_all_tracks = True
         # state could be int (0/2) from QCheckBox, map to Qt.CheckState
-        chk_state = Qt.CheckState.Checked if state == 2 else Qt.CheckState.Unchecked
+        checked = (state == 2)
+        chk_state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
         for row in range(self.tracks_table.rowCount()):
-            item = self.tracks_table.item(row, 0)
+            item = self.tracks_table.item(row, self.COL_SELECT)
             if item:
                 item.setCheckState(chk_state)
+            if 0 <= row < len(self.track_entries):
+                self.track_entries[row]["checked"] = checked
         self._updating_all_tracks = False
         self.check_export_ready()
+
+    def on_track_item_changed(self, item):
+        if getattr(self, '_updating_all_tracks', False):
+            return
+        if item and item.column() == self.COL_SELECT:
+            row = item.row()
+            if 0 <= row < len(self.track_entries):
+                self.track_entries[row]["checked"] = (item.checkState() == Qt.CheckState.Checked)
+            self.update_header_checkbox_state(item)
+            self.check_export_ready()
 
     def check_export_ready(self, item=None):
         if self.is_multi_merge_mode:
@@ -3319,54 +3480,462 @@ class MainWindow(QMainWindow):
         self.check_export_ready()
         self.statusBar().showMessage(tr("status_inverse"))
 
+    def _format_audio_channels(self, entry):
+        if entry.get("type") != "audio":
+            return ""
+        ch = int(entry.get("channels", 0) or 0)
+        mode = (entry.get("mode") or "copy").lower()
+        eff_ch = 6 if (mode in ("eac3", "ac3") and ch > 6) else ch
+        layout_map = {
+            1: "1.0 (1ch)",
+            2: "2.0 (2ch)",
+            3: "2.1 (3ch)",
+            6: "5.1 (6ch)",
+            7: "6.1 (7ch)",
+            8: "7.1 (8ch)",
+        }
+        if eff_ch in layout_map:
+            return layout_map[eff_ch]
+        return f"{eff_ch}ch" if eff_ch > 0 else ""
+
+    def _format_track_id_label(self, entry):
+        origin = entry.get("origin", "original")
+        sid = entry.get("source_stream_id", "")
+        if origin == "cloned_audio":
+            return f"{sid} ({tr('track_origin_clone_badge')})"
+        if origin == "external_audio":
+            return tr("track_origin_ext_badge")
+        return str(sid)
+
+    def _on_audio_mode_changed(self, uid, combo):
+        mode = combo.currentData() or "copy"
+        for row, entry in enumerate(self.track_entries):
+            if entry.get("uid") == uid:
+                entry["mode"] = mode
+                ch_item = self.tracks_table.item(row, self.COL_CHANNELS)
+                if ch_item:
+                    ch_item.setText(self._format_audio_channels(entry))
+                break
+
+    def update_track_toolbar_buttons(self):
+        if not hasattr(self, 'btn_track_up'):
+            return
+        has_media = bool(getattr(self, 'file_path', None)) and not getattr(self, 'is_multi_merge_mode', False)
+        row = self.tracks_table.currentRow()
+        count = len(getattr(self, 'track_entries', []))
+        has_valid_row = has_media and (0 <= row < count)
+        has_audio = has_media and any(e.get("type") == "audio" for e in self.track_entries)
+        can_remove = has_valid_row and (self.track_entries[row].get("origin") in ("cloned_audio", "external_audio"))
+
+        self.btn_track_up.setEnabled(has_valid_row and row > 0)
+        self.btn_track_down.setEnabled(has_valid_row and row < count - 1)
+        self.btn_track_clone_audio.setEnabled(has_audio)
+        self.btn_track_add_audio.setEnabled(has_media)
+        self.btn_track_remove.setEnabled(can_remove)
+
+    def _render_tracks_table(self, select_row=None):
+        self._close_active_cell_editor(commit=False)
+        self._updating_all_tracks = True
+        try:
+            self.tracks_table.setRowCount(0)
+            self.tracks_table.setRowCount(len(self.track_entries))
+            for row, entry in enumerate(self.track_entries):
+                # 0: 선택 (체크박스)
+                chk_item = QTableWidgetItem()
+                chk_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                chk_item.setCheckState(Qt.CheckState.Checked if entry.get("checked", True) else Qt.CheckState.Unchecked)
+                self.tracks_table.setItem(row, self.COL_SELECT, chk_item)
+
+                # 1: 유형
+                type_str = entry.get("type", "")
+                lbl = tr("type_video") if type_str == "video" else tr("type_audio") if type_str == "audio" else tr("type_sub") if type_str == "subtitle" else type_str
+                type_item = QTableWidgetItem(lbl)
+                type_item.setData(Qt.ItemDataRole.UserRole, type_str)
+                self.tracks_table.setItem(row, self.COL_TYPE, type_item)
+
+                # 2: 코덱
+                codec_item = QTableWidgetItem(str(entry.get("codec", "")))
+                codec_item.setData(Qt.ItemDataRole.UserRole, int(entry.get("channels", 0) or 0))
+                self.tracks_table.setItem(row, self.COL_CODEC, codec_item)
+
+                # 3: 오디오 채널 (비디오/자막은 빈 칸)
+                self.tracks_table.setItem(row, self.COL_CHANNELS, QTableWidgetItem(self._format_audio_channels(entry)))
+
+                # 4: 항목 복사 / 오디오 변환 모드
+                if type_str == "audio":
+                    audio_combo = QComboBox()
+                    audio_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    audio_combo.addItem(tr("audio_mode_copy"), "copy")
+                    audio_combo.addItem(tr("audio_mode_eac3"), "eac3")
+                    audio_combo.addItem(tr("audio_mode_ac3"), "ac3")
+                    audio_combo.addItem(tr("audio_mode_aac"), "aac")
+                    mode = (entry.get("mode") or "copy").lower()
+                    idx = audio_combo.findData(mode)
+                    if idx >= 0:
+                        audio_combo.setCurrentIndex(idx)
+                    uid = entry["uid"]
+                    audio_combo.currentIndexChanged.connect(lambda _idx, u=uid, c=audio_combo: self._on_audio_mode_changed(u, c))
+                    audio_combo.setStyleSheet(
+                        "QComboBox { background-color: #2b2b2b; color: #eee; border: 1px solid #444; "
+                        "border-radius: 3px; padding: 1px 6px; font-size: 11px; }"
+                        "QComboBox::drop-down { border: none; width: 16px; }"
+                        "QComboBox QAbstractItemView { background-color: #2b2b2b; color: #eee; "
+                        "selection-background-color: #0078d7; }"
+                    )
+                    self.tracks_table.setCellWidget(row, self.COL_COPY, audio_combo)
+                else:
+                    self.tracks_table.setItem(row, self.COL_COPY, QTableWidgetItem(tr("yes")))
+
+                # 5: 언어
+                self.tracks_table.setItem(row, self.COL_LANG, QTableWidgetItem(str(entry.get("language", "und"))))
+
+                # 6: 이름
+                self.tracks_table.setItem(row, self.COL_NAME, QTableWidgetItem(str(entry.get("title", ""))))
+
+                # 7: ID
+                id_item = QTableWidgetItem(self._format_track_id_label(entry))
+                id_item.setData(Qt.ItemDataRole.UserRole, entry.get("uid"))
+                self.tracks_table.setItem(row, self.COL_ID, id_item)
+
+                # 8: 기본 트랙
+                is_def = bool(entry.get("default"))
+                def_item = QTableWidgetItem(tr("yes") if is_def else tr("no"))
+                def_item.setData(Qt.ItemDataRole.UserRole, is_def)
+                self.tracks_table.setItem(row, self.COL_DEFAULT, def_item)
+
+                # 9: Forced display
+                is_forced = bool(entry.get("forced"))
+                forced_item = QTableWidgetItem(tr("yes") if is_forced else tr("no"))
+                forced_item.setData(Qt.ItemDataRole.UserRole, is_forced)
+                self.tracks_table.setItem(row, self.COL_FORCED, forced_item)
+        finally:
+            self._updating_all_tracks = False
+
+        if select_row is not None and 0 <= select_row < len(self.track_entries):
+            self.tracks_table.selectRow(select_row)
+        self.update_header_checkbox_state()
+        self.update_track_toolbar_buttons()
+
     def load_tracks_to_table(self, file_path):
-        self.tracks_table.setRowCount(0)
+        self._close_active_cell_editor(commit=False)
         tracks = video_cutter.get_media_tracks(file_path)
-        self.tracks_table.setRowCount(len(tracks))
-        
-        for row, track in enumerate(tracks):
-            # 0: 선택 (체크박스)
-            chk_item = QTableWidgetItem()
-            chk_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            chk_item.setCheckState(Qt.CheckState.Checked)
-            self.tracks_table.setItem(row, 0, chk_item)
-            
-            # 1: 유형
-            type_str = track.get('type', '')
-            lbl = tr("type_video") if type_str == "video" else tr("type_audio") if type_str == "audio" else tr("type_sub") if type_str == "subtitle" else type_str
-            type_item = QTableWidgetItem(lbl)
-            type_item.setData(Qt.ItemDataRole.UserRole, type_str)
-            self.tracks_table.setItem(row, 1, type_item)
-            
-            # 2: 코덱
-            self.tracks_table.setItem(row, 2, QTableWidgetItem(str(track.get('codec', ''))))
-            
-            # 3: 항목 복사
-            self.tracks_table.setItem(row, 3, QTableWidgetItem(tr("yes")))
-            
-            # 4: 언어
-            self.tracks_table.setItem(row, 4, QTableWidgetItem(str(track.get('language', 'und'))))
-            
-            # 5: 이름
-            self.tracks_table.setItem(row, 5, QTableWidgetItem(str(track.get('title', ''))))
-            
-            # 6: ID
-            track_id = track.get('id', '')
-            id_item = QTableWidgetItem(str(track_id))
-            id_item.setData(Qt.ItemDataRole.UserRole, track_id)
-            self.tracks_table.setItem(row, 6, id_item)
-            
-            # 7: 기본 트랙
-            is_def = bool(track.get('default'))
-            def_item = QTableWidgetItem(tr("yes") if is_def else tr("no"))
-            def_item.setData(Qt.ItemDataRole.UserRole, is_def)
-            self.tracks_table.setItem(row, 7, def_item)
-            
-            # 8: Forced display
-            is_forced = bool(track.get('forced'))
-            forced_item = QTableWidgetItem(tr("yes") if is_forced else tr("no"))
-            forced_item.setData(Qt.ItemDataRole.UserRole, is_forced)
-            self.tracks_table.setItem(row, 8, forced_item)
+        self.track_entries = []
+        self._tracks_reordered_or_edited = False
+        for track in tracks:
+            self._track_uid_seq += 1
+            self.track_entries.append({
+                "uid": self._track_uid_seq,
+                "origin": "original",
+                "source_path": None,
+                "source_stream_id": track.get("id"),
+                "type": track.get("type", ""),
+                "codec": str(track.get("codec", "")),
+                "channels": int(track.get("channels", 0) or 0),
+                "mode": "copy",
+                "language": str(track.get("language", "und")),
+                "title": str(track.get("title", "")),
+                "default": bool(track.get("default")),
+                "forced": bool(track.get("forced")),
+                "checked": True,
+            })
+        self._render_tracks_table(select_row=0 if self.track_entries else None)
+
+    def _popup_clone_audio_menu(self, target_row):
+        menu = QMenu(self)
+        menu.setStyleSheet("QMenu { background-color: #2b2b2b; color: white; border: 1px solid #444; } QMenu::item:selected { background-color: #555; }")
+        act_eac3 = menu.addAction(tr("ctx_track_clone_eac3"))
+        act_ac3 = menu.addAction(tr("ctx_track_clone_ac3"))
+        act_aac = menu.addAction(tr("ctx_track_clone_aac"))
+        chosen = menu.exec(QCursor.pos())
+        if chosen == act_eac3:
+            self.clone_audio_track(target_row, "eac3")
+        elif chosen == act_ac3:
+            self.clone_audio_track(target_row, "ac3")
+        elif chosen == act_aac:
+            self.clone_audio_track(target_row, "aac")
+
+    def on_clone_audio_btn_clicked(self):
+        if not getattr(self, 'file_path', None) or getattr(self, 'is_multi_merge_mode', False):
+            return
+        row = self.tracks_table.currentRow()
+        if not (0 <= row < len(self.track_entries) and self.track_entries[row].get("type") == "audio"):
+            row = next((i for i, e in enumerate(self.track_entries) if e.get("type") == "audio"), -1)
+        if row < 0:
+            return
+        self._popup_clone_audio_menu(row)
+
+    def clone_audio_track(self, row, mode):
+        self._close_active_cell_editor(commit=True)
+        if not (0 <= row < len(self.track_entries)):
+            return
+        src = self.track_entries[row]
+        if src.get("type") != "audio":
+            return
+        ch = int(src.get("channels", 0) or 0)
+        mode = (mode or "eac3").lower()
+        mode_tag = (
+            "EAC3 5.1" if (mode == "eac3" and ch > 6) else
+            "EAC3" if mode == "eac3" else
+            "AC3 5.1" if (mode == "ac3" and ch > 6) else
+            "AC3" if mode == "ac3" else
+            "AAC"
+        )
+        orig_title = (src.get("title") or "").strip()
+        new_title = f"{orig_title} [{mode_tag}]" if orig_title else mode_tag
+
+        self._track_uid_seq += 1
+        cloned = dict(src)
+        cloned["uid"] = self._track_uid_seq
+        cloned["origin"] = "cloned_audio"
+        cloned["mode"] = mode
+        cloned["default"] = False
+        cloned["checked"] = True
+        cloned["title"] = new_title
+
+        insert_pos = row + 1
+        self.track_entries.insert(insert_pos, cloned)
+        self._tracks_reordered_or_edited = True
+        self._render_tracks_table(select_row=insert_pos)
+        self.check_export_ready()
+        self.statusBar().showMessage(tr("status_track_cloned", name=new_title))
+
+    def move_track_row(self, delta):
+        self._close_active_cell_editor(commit=True)
+        row = self.tracks_table.currentRow()
+        target = row + delta
+        if not (0 <= row < len(self.track_entries) and 0 <= target < len(self.track_entries)):
+            return
+        self.track_entries[row], self.track_entries[target] = self.track_entries[target], self.track_entries[row]
+        moved_type = self.track_entries[target].get("type")
+        if moved_type in ("audio", "subtitle"):
+            same_type_indices = [i for i, e in enumerate(self.track_entries) if e.get("type") == moved_type]
+            if same_type_indices and same_type_indices[0] == target:
+                for idx in same_type_indices:
+                    self.track_entries[idx]["default"] = (idx == target)
+        self._tracks_reordered_or_edited = True
+        self._render_tracks_table(select_row=target)
+
+    def set_track_default(self, row, toggle=False):
+        self._close_active_cell_editor(commit=True)
+        if not (0 <= row < len(self.track_entries)):
+            return
+        target_entry = self.track_entries[row]
+        target_type = target_entry.get("type")
+        new_state = (not bool(target_entry.get("default"))) if toggle else True
+        if new_state and target_type in ("audio", "subtitle", "video"):
+            for i, e in enumerate(self.track_entries):
+                if e.get("type") == target_type:
+                    e["default"] = (i == row)
+        else:
+            target_entry["default"] = new_state
+        self._tracks_reordered_or_edited = True
+        self._render_tracks_table(select_row=row)
+
+    def open_external_audio_dialog(self):
+        if not getattr(self, 'file_path', None) or getattr(self, 'is_multi_merge_mode', False):
+            QMessageBox.information(self, tr("dialog_warn_title"), tr("dialog_need_video_for_audio"))
+            return
+        ext_list = " ".join(f"*{ext}" for ext in sorted(video_cutter.SUPPORTED_AUDIO_EXTENSIONS))
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            tr("dialog_open_audio"),
+            os.path.dirname(self.file_path) if getattr(self, 'file_path', None) else "",
+            f"{tr('filter_audio_files')} ({ext_list});;{tr('filter_all_files')} (*.*)"
+        )
+        if files:
+            self.add_external_audio_files(files)
+
+    def add_external_audio_files(self, file_paths):
+        if not getattr(self, 'file_path', None) or getattr(self, 'is_multi_merge_mode', False):
+            QMessageBox.information(self, tr("dialog_warn_title"), tr("dialog_need_video_for_audio"))
+            return
+        added_names = []
+        last_row = None
+        for path in file_paths:
+            tracks = video_cutter.get_media_tracks(path)
+            audio_streams = [t for t in tracks if t.get("type") == "audio"]
+            if not audio_streams:
+                QMessageBox.warning(
+                    self,
+                    tr("dialog_audio_add_fail_title"),
+                    tr("dialog_audio_add_fail_msg", name=os.path.basename(path))
+                )
+                continue
+            fallback_name = os.path.splitext(os.path.basename(path))[0]
+            for st in audio_streams:
+                self._track_uid_seq += 1
+                title = (st.get("title") or "").strip() or fallback_name
+                self.track_entries.append({
+                    "uid": self._track_uid_seq,
+                    "origin": "external_audio",
+                    "source_path": path,
+                    "source_stream_id": st.get("id", 0),
+                    "type": "audio",
+                    "codec": str(st.get("codec", "")),
+                    "channels": int(st.get("channels", 0) or 0),
+                    "mode": "copy",
+                    "language": str(st.get("language", "und")),
+                    "title": title,
+                    "default": False,
+                    "forced": False,
+                    "checked": True,
+                })
+                last_row = len(self.track_entries) - 1
+            try:
+                if hasattr(self, 'player') and self.player:
+                    self.player.command("audio-add", path, "auto")
+            except Exception:
+                pass
+            added_names.append(os.path.basename(path))
+
+        if added_names:
+            self._tracks_reordered_or_edited = True
+            self._render_tracks_table(select_row=last_row)
+            self.check_export_ready()
+            self.statusBar().showMessage(tr("status_external_audio_added", name=", ".join(added_names)))
+
+    def remove_selected_track_row(self):
+        self.remove_track_row(self.tracks_table.currentRow())
+
+    def remove_track_row(self, row):
+        self._close_active_cell_editor(commit=True)
+        if not (0 <= row < len(self.track_entries)):
+            return
+        if self.track_entries[row].get("origin") not in ("cloned_audio", "external_audio"):
+            return
+        self.track_entries.pop(row)
+        self._tracks_reordered_or_edited = True
+        next_sel = min(row, len(self.track_entries) - 1) if self.track_entries else None
+        self._render_tracks_table(select_row=next_sel)
+        self.check_export_ready()
+        self.statusBar().showMessage(tr("status_track_removed"))
+
+    def _close_active_cell_editor(self, commit=True):
+        state = getattr(self, '_active_cell_editor', None)
+        if not state or state.get("done"):
+            self._set_shortcuts_enabled(True)
+            return
+        state["done"] = True
+        self._active_cell_editor = None
+        row = state["row"]
+        col = state["col"]
+        editor = state["editor"]
+        if commit and 0 <= row < len(self.track_entries):
+            new_val = editor.text().strip() if col == self.COL_LANG else editor.text()
+            entry = self.track_entries[row]
+            key = "language" if col == self.COL_LANG else "title"
+            if key == "language" and not new_val:
+                new_val = "und"
+            if entry.get(key) != new_val:
+                entry[key] = new_val
+                self._tracks_reordered_or_edited = True
+                self.statusBar().showMessage(tr("status_track_renamed"))
+            item = self.tracks_table.item(row, col)
+            if item:
+                item.setText(new_val)
+        if 0 <= row < self.tracks_table.rowCount():
+            self.tracks_table.removeCellWidget(row, col)
+        self._set_shortcuts_enabled(True)
+
+    def _open_inline_editor(self, row, col):
+        if col not in (self.COL_NAME, self.COL_LANG) or not (0 <= row < len(self.track_entries)):
+            return
+        self._close_active_cell_editor(commit=True)
+        entry = self.track_entries[row]
+        init_text = entry.get("language", "und") if col == self.COL_LANG else entry.get("title", "")
+        editor = QLineEdit(str(init_text), self.tracks_table)
+        editor.setStyleSheet(
+            "QLineEdit { background-color: #1e1e1e; color: #ffffff; "
+            "border: 1px solid #0078d7; padding: 1px 4px; font-size: 11px; }"
+        )
+        esc_filter = _InlineEditEscFilter(self, editor)
+        editor.installEventFilter(esc_filter)
+        self._active_cell_editor = {
+            "row": row,
+            "col": col,
+            "orig": init_text,
+            "editor": editor,
+            "esc_filter": esc_filter,
+            "done": False,
+        }
+        self._set_shortcuts_enabled(False)
+        editor.returnPressed.connect(lambda: self._close_active_cell_editor(commit=True))
+        editor.editingFinished.connect(lambda: self._close_active_cell_editor(commit=True))
+        self.tracks_table.setCellWidget(row, col, editor)
+        editor.setFocus()
+        editor.selectAll()
+
+    def on_track_cell_double_clicked(self, row, col):
+        if not (0 <= row < len(self.track_entries)):
+            return
+        if col in (self.COL_NAME, self.COL_LANG):
+            self._open_inline_editor(row, col)
+        elif col == self.COL_DEFAULT:
+            self.set_track_default(row, toggle=True)
+
+    def show_tracks_context_menu(self, pos):
+        if not getattr(self, 'file_path', None) or getattr(self, 'is_multi_merge_mode', False):
+            return
+        item = self.tracks_table.itemAt(pos)
+        row = item.row() if item else self.tracks_table.currentRow()
+        menu = QMenu(self)
+        menu.setStyleSheet("QMenu { background-color: #2b2b2b; color: white; border: 1px solid #444; } QMenu::item:selected { background-color: #555; }")
+
+        if 0 <= row < len(self.track_entries):
+            self.tracks_table.selectRow(row)
+            entry = self.track_entries[row]
+            if entry.get("type") == "audio":
+                clone_sub = menu.addMenu(tr("ctx_track_clone_menu"))
+                clone_sub.setStyleSheet(menu.styleSheet())
+                act_c_eac3 = clone_sub.addAction(tr("ctx_track_clone_eac3"))
+                act_c_ac3 = clone_sub.addAction(tr("ctx_track_clone_ac3"))
+                act_c_aac = clone_sub.addAction(tr("ctx_track_clone_aac"))
+                menu.addSeparator()
+            else:
+                act_c_eac3 = act_c_ac3 = act_c_aac = None
+
+            act_up = menu.addAction(tr("ctx_track_move_up"))
+            act_up.setEnabled(row > 0)
+            act_down = menu.addAction(tr("ctx_track_move_down"))
+            act_down.setEnabled(row < len(self.track_entries) - 1)
+            act_def = menu.addAction(tr("ctx_track_set_default"))
+            menu.addSeparator()
+            act_edit_name = menu.addAction(tr("ctx_track_edit_name"))
+            act_edit_lang = menu.addAction(tr("ctx_track_edit_lang"))
+            menu.addSeparator()
+            act_add_ext = menu.addAction(tr("ctx_track_add_external_audio"))
+            act_rem = None
+            if entry.get("origin") in ("cloned_audio", "external_audio"):
+                act_rem = menu.addAction(tr("ctx_track_remove"))
+
+            chosen = menu.exec(self.tracks_table.viewport().mapToGlobal(pos))
+            if not chosen:
+                return
+            if chosen == act_c_eac3:
+                self.clone_audio_track(row, "eac3")
+            elif chosen == act_c_ac3:
+                self.clone_audio_track(row, "ac3")
+            elif chosen == act_c_aac:
+                self.clone_audio_track(row, "aac")
+            elif chosen == act_up:
+                self.move_track_row(-1)
+            elif chosen == act_down:
+                self.move_track_row(1)
+            elif chosen == act_def:
+                self.set_track_default(row, toggle=False)
+            elif chosen == act_edit_name:
+                self._open_inline_editor(row, self.COL_NAME)
+            elif chosen == act_edit_lang:
+                self._open_inline_editor(row, self.COL_LANG)
+            elif chosen == act_add_ext:
+                self.open_external_audio_dialog()
+            elif act_rem is not None and chosen == act_rem:
+                self.remove_track_row(row)
+        else:
+            act_add_ext = menu.addAction(tr("ctx_track_add_external_audio"))
+            chosen = menu.exec(self.tracks_table.viewport().mapToGlobal(pos))
+            if chosen == act_add_ext:
+                self.open_external_audio_dialog()
 
     def export_video(self):
         if self.is_multi_merge_mode and len(self.multi_merge_files) > 1:
@@ -3403,38 +3972,33 @@ class MainWindow(QMainWindow):
                 self.start_export_worker(tasks, [output_path])
             return
             
+        self._close_active_cell_editor(commit=True)
         has_segments = len(self.segments) > 0
-        has_track_changes = False
-        selected_tracks = []
-        selected_track_ids = []
+        has_track_changes = bool(getattr(self, '_tracks_reordered_or_edited', False))
+        selected_specs = []
         selected_track_types = []
         selected_track_codecs = []
         any_checked = False
         
         if self.file_path:
-            for row in range(self.tracks_table.rowCount()):
-                chk_item = self.tracks_table.item(row, 0)
-                id_item = self.tracks_table.item(row, 6)
-                type_item = self.tracks_table.item(row, 1)
-                codec_item = self.tracks_table.item(row, 2)
-                
-                if chk_item and id_item:
-                    is_checked = (chk_item.checkState() == Qt.CheckState.Checked)
-                    if not is_checked: has_track_changes = True
-                    if is_checked:
-                        any_checked = True
-                        tid = id_item.data(Qt.ItemDataRole.UserRole)
-                        selected_track_ids.append(tid)
-                        raw_t = ""
-                        if type_item:
-                            raw_t = type_item.data(Qt.ItemDataRole.UserRole)
-                            if not raw_t:
-                                txt = type_item.text()
-                                raw_t = "video" if txt in ["비디오", "Video", "動画", "视频"] else "audio" if txt in ["오디오", "Audio", "音声", "音频"] else "subtitle" if txt in ["자막", "Subtitle", "字幕"] else txt
-                            selected_track_types.append(raw_t)
-                        codec_val = codec_item.text().lower() if codec_item else ""
-                        if codec_item: selected_track_codecs.append(codec_val)
-                        selected_tracks.append((tid, raw_t, codec_val))
+            for row, entry in enumerate(self.track_entries):
+                chk_item = self.tracks_table.item(row, self.COL_SELECT)
+                is_checked = (chk_item.checkState() == Qt.CheckState.Checked) if chk_item else bool(entry.get("checked", True))
+                entry["checked"] = is_checked
+                if entry.get("type") == "audio":
+                    copy_widget = self.tracks_table.cellWidget(row, self.COL_COPY)
+                    if isinstance(copy_widget, QComboBox):
+                        entry["mode"] = copy_widget.currentData() or "copy"
+                if not is_checked or entry.get("origin") != "original":
+                    has_track_changes = True
+                if is_checked:
+                    any_checked = True
+                    if entry.get("mode", "copy") != "copy":
+                        has_track_changes = True
+                    spec = dict(entry)
+                    selected_specs.append(spec)
+                    selected_track_types.append(spec.get("type", ""))
+                    selected_track_codecs.append((spec.get("codec") or "").lower())
 
         if not self.file_path or (not has_segments and self.tracks_table.rowCount() > 0 and not any_checked):
             return
@@ -3467,9 +4031,14 @@ class MainWindow(QMainWindow):
             elif all(t == "audio" for t in selected_track_types):
                 is_audio_export = True
                 if len(selected_track_types) == 1:
-                    codec = selected_track_codecs[0] if selected_track_codecs else ""
+                    conv_mode = selected_specs[0].get("mode", "copy")
+                    codec = conv_mode if conv_mode != "copy" else (selected_track_codecs[0] if selected_track_codecs else "")
                     if codec == "aac":
                         ext = ".m4a"
+                    elif codec == "eac3":
+                        ext = ".eac3"
+                    elif codec == "ac3":
+                        ext = ".ac3"
                     elif codec == "mp3":
                         ext = ".mp3"
                     elif codec == "flac":
@@ -3482,7 +4051,7 @@ class MainWindow(QMainWindow):
                         ext = ".mka"
                 else:
                     ext = ".mka"
-                file_filter = f"{tr('filter_audio_files')} (*.m4a *.mp3 *.aac *.flac *.wav *.ogg *.mka);;{tr('filter_all_files')} (*.*)"
+                file_filter = f"{tr('filter_audio_files')} (*.m4a *.eac3 *.ac3 *.mp3 *.aac *.flac *.wav *.ogg *.mka);;{tr('filter_all_files')} (*.*)"
             else:
                 ext = ".mka"
                 file_filter = f"{tr('filter_merge_media')} (*.mka *.mkv);;{tr('filter_all_files')} (*.*)"
@@ -3532,14 +4101,52 @@ class MainWindow(QMainWindow):
             total = len(process_segments)
             do_merge = self.merge_checkbox.isChecked() and total > 1
             has_video = ("video" in selected_track_types) or (len(selected_track_types) == 0)
-            selected_video_codec = next((c for _, t, c in selected_tracks if t == "video"), None)
+            selected_video_codec = next(((s.get("codec") or "").lower() for s in selected_specs if s.get("type") == "video"), None)
 
             # MP4 계열 컨테이너로 비디오 내보내기 시 TV/플레이어 호환을 위해 비디오·오디오 트랙만 추출
-            export_track_ids = selected_track_ids
-            if has_video and output_ext.lower() in [".mp4", ".mov", ".m4v"] and selected_tracks:
-                av_ids = [tid for tid, t, _ in selected_tracks if t in ("video", "audio")]
-                if av_ids:
-                    export_track_ids = av_ids
+            export_specs = [dict(s) for s in selected_specs] if selected_specs else None
+            if has_video and output_ext.lower() in [".mp4", ".mov", ".m4v"] and export_specs:
+                av_specs = [s for s in export_specs if s.get("type") in ("video", "audio")]
+                if av_specs:
+                    export_specs = av_specs
+
+                # 이미 호환 오디오(AAC/EAC3/AC3 또는 변환 설정 트랙)가 함께 있으면 경고 없이 진행
+                audio_specs = [s for s in export_specs if s.get("type") == "audio"]
+                incompatible_specs = [
+                    s for s in audio_specs
+                    if s.get("mode", "copy") == "copy"
+                    and video_cutter.is_mp4_incompatible_audio(s.get("codec", ""))
+                ]
+                has_compatible_audio = any(
+                    s.get("mode", "copy") != "copy"
+                    or not video_cutter.is_mp4_incompatible_audio(s.get("codec", ""))
+                    for s in audio_specs
+                )
+                if incompatible_specs and not has_compatible_audio:
+                    codec_list_str = ", ".join(sorted({(s.get("codec") or "").upper() for s in incompatible_specs if s.get("codec")}))
+                    msg_box = QMessageBox(self)
+                    msg_box.setIcon(QMessageBox.Icon.Question)
+                    msg_box.setWindowTitle(tr("dialog_mp4_audio_title"))
+                    msg_box.setText(tr("dialog_mp4_audio_msg", codecs=codec_list_str))
+                    btn_eac3 = msg_box.addButton(tr("dialog_btn_conv_eac3"), QMessageBox.ButtonRole.AcceptRole)
+                    btn_ac3 = msg_box.addButton(tr("dialog_btn_conv_ac3"), QMessageBox.ButtonRole.ActionRole)
+                    btn_aac = msg_box.addButton(tr("dialog_btn_conv_aac"), QMessageBox.ButtonRole.ActionRole)
+                    btn_keep = msg_box.addButton(tr("dialog_btn_keep_copy"), QMessageBox.ButtonRole.DestructiveRole)
+                    btn_cancel = msg_box.addButton(tr("dialog_cancel"), QMessageBox.ButtonRole.RejectRole)
+                    msg_box.setDefaultButton(btn_eac3)
+                    msg_box.exec()
+                    clicked = msg_box.clickedButton()
+                    if clicked == btn_cancel:
+                        return
+                    elif clicked == btn_eac3:
+                        for s in incompatible_specs:
+                            s["mode"] = "eac3"
+                    elif clicked == btn_ac3:
+                        for s in incompatible_specs:
+                            s["mode"] = "ac3"
+                    elif clicked == btn_aac:
+                        for s in incompatible_specs:
+                            s["mode"] = "aac"
             
             tasks = []
             generated_files = []
@@ -3563,11 +4170,12 @@ class MainWindow(QMainWindow):
                     start_idx,
                     end_idx,
                     current_output,
-                    export_track_ids if export_track_ids else None,
                     has_video=has_video,
                     keyframe_index=self.keyframe_index,
                     video_codec=selected_video_codec,
                     total_duration_ms=self._mpv_dur_ms(),
+                    faststart=False,
+                    track_specs=export_specs,
                 )
                 task_desc = tr("task_export_sub") if is_subtitle_export else tr("task_export_part", curr=i+1, total=total)
                 tasks.append({
@@ -3584,6 +4192,7 @@ class MainWindow(QMainWindow):
                     merged_output_path,
                     has_video=has_video,
                     video_codec=selected_video_codec,
+                    faststart=False,
                 )
                 tasks.append({
                     'cmd': merge_cmd,
