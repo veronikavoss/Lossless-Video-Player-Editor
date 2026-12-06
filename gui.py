@@ -24,9 +24,9 @@ ASSETS_DIR = os.path.join(BASE_DIR, "assets").replace("\\", "/")
 
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                                QHBoxLayout, QPushButton, QSlider, QLabel, QFileDialog, QMessageBox, QStyle, QStyleOptionSlider, QListWidget, QListWidgetItem, QAbstractItemView,
-                               QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QComboBox, QLineEdit, QFrame, QProgressDialog, QMenu, QStatusBar, QSizePolicy, QDialog)
+                               QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QComboBox, QLineEdit, QStyledItemDelegate, QStyleOptionViewItem, QFrame, QProgressDialog, QMenu, QStatusBar, QSizePolicy, QDialog)
 from PySide6.QtCore import Qt, QTime, QPoint, QRect, QRectF, Signal, QObject, QEvent, QSize, QTimer, QThread
-from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QShortcut, QKeySequence, QPixmap, QImage, QCursor, QRegion
+from PySide6.QtGui import QPainter, QColor, QPen, QIcon, QShortcut, QKeySequence, QPixmap, QImage, QCursor, QRegion, QLinearGradient
 from PySide6.QtSvg import QSvgRenderer
 import mpv
 import video_cutter
@@ -889,6 +889,101 @@ class _InlineEditEscFilter(QObject):
         return super().eventFilter(obj, event)
 
 
+class _TrackRowDelegate(QStyledItemDelegate):
+    """Paints beveled 3D hover and warm gold selection highlight across the entire track row."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.hovered_row = -1
+
+    def set_hovered_row(self, row):
+        self.hovered_row = row
+
+    def paint(self, painter, option, index):
+        row = index.row()
+        col = index.column()
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        is_hovered = (row == self.hovered_row)
+        rect = option.rect
+
+        painter.save()
+        if is_selected:
+            grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            grad.setColorAt(0.0, QColor("#564018"))
+            grad.setColorAt(1.0, QColor("#3f2e10"))
+            painter.fillRect(rect, grad)
+            painter.setPen(QColor("#8c6b2a"))
+            painter.drawLine(rect.left(), rect.top(), rect.right(), rect.top())
+            painter.setPen(QColor("#e5b800"))
+            painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+            if col == 0:
+                painter.fillRect(QRect(rect.left(), rect.top(), 3, rect.height()), QColor("#ffcc00"))
+        elif is_hovered:
+            grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+            grad.setColorAt(0.0, QColor("#434343"))
+            grad.setColorAt(1.0, QColor("#333333"))
+            painter.fillRect(rect, grad)
+            painter.setPen(QColor("#5e5e5e"))
+            painter.drawLine(rect.left(), rect.top(), rect.right(), rect.top())
+            painter.setPen(QColor("#1e1e1e"))
+            painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
+        else:
+            painter.fillRect(rect, QColor("#292929") if (row % 2 == 0) else QColor("#252525"))
+        painter.restore()
+
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.state &= ~QStyle.StateFlag.State_Selected
+        opt.state &= ~QStyle.StateFlag.State_HasFocus
+        opt.state &= ~QStyle.StateFlag.State_MouseOver
+        opt.backgroundBrush = Qt.BrushStyle.NoBrush
+        if is_selected:
+            opt.palette.setColor(opt.palette.ColorRole.Text, QColor("#ffffff"))
+        elif is_hovered:
+            opt.palette.setColor(opt.palette.ColorRole.Text, QColor("#f5f5f5"))
+        super().paint(painter, opt, index)
+
+
+class _TrackHoverFilter(QObject):
+    """Tracks mouse movement over the tracks table viewport for whole-row hover feedback."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+
+    def eventFilter(self, obj, event):
+        etype = event.type()
+        if etype == QEvent.Type.MouseMove:
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            idx = self.main_window.tracks_table.indexAt(pos)
+            self.main_window._set_track_hovered_row(idx.row() if idx.isValid() else -1)
+        elif etype == QEvent.Type.Leave:
+            self.main_window._set_track_hovered_row(-1)
+        return super().eventFilter(obj, event)
+
+
+class _TrackActionCellWidget(QWidget):
+    """Transparent action container in the rightmost track column keeping row hover/click intact."""
+    def __init__(self, main_window, row, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.row = row
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setStyleSheet("background: transparent; border: none;")
+
+    def enterEvent(self, event):
+        self.main_window._set_track_hovered_row(self.row)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.main_window._set_track_hovered_row(-1)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            if 0 <= self.row < self.main_window.tracks_table.rowCount():
+                self.main_window.tracks_table.selectRow(self.row)
+        super().mousePressEvent(event)
+
+
 class MainWindow(QMainWindow):
     COL_SELECT = 0
     COL_TYPE = 1
@@ -900,6 +995,7 @@ class MainWindow(QMainWindow):
     COL_ID = 7
     COL_DEFAULT = 8
     COL_FORCED = 9
+    COL_ACTIONS = 10
 
     def __init__(self):
         super().__init__()
@@ -1394,70 +1490,10 @@ class MainWindow(QMainWindow):
         # Tracks Table Widget Header
         self.tracks_header_layout = QHBoxLayout()
         self.tracks_header_layout.setContentsMargins(0, 0, 0, 0)
-        self.tracks_header_layout.setSpacing(6)
         
         self.tracks_label = QLabel(tr("label_tracks"))
         self.tracks_label.setStyleSheet("color: gold; font-weight: bold; margin-top: 4px; margin-bottom: 4px;")
         self.tracks_header_layout.addWidget(self.tracks_label)
-
-        track_tool_btn_style = """
-            QPushButton {
-                background-color: #383838; color: #e0e0e0; border: 1px solid #555555;
-                border-radius: 3px; padding: 1px 7px; font-size: 11px;
-            }
-            QPushButton:hover:enabled {
-                background-color: #4a4a4a; border-color: #888888; color: #ffffff;
-            }
-            QPushButton:pressed:enabled { background-color: #2e2e2e; }
-            QPushButton:disabled {
-                background-color: #2c2c2c; color: #666666; border-color: #3d3d3d;
-            }
-        """
-
-        self.btn_track_up = QPushButton(tr("btn_track_up"))
-        self.btn_track_up.setFixedSize(24, 20)
-        self.btn_track_up.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_track_up.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_track_up.setStyleSheet(track_tool_btn_style)
-        self.btn_track_up.setToolTip(tr("tooltip_track_up"))
-        self.btn_track_up.clicked.connect(lambda: self.move_track_row(-1))
-        self.tracks_header_layout.addWidget(self.btn_track_up)
-
-        self.btn_track_down = QPushButton(tr("btn_track_down"))
-        self.btn_track_down.setFixedSize(24, 20)
-        self.btn_track_down.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_track_down.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_track_down.setStyleSheet(track_tool_btn_style)
-        self.btn_track_down.setToolTip(tr("tooltip_track_down"))
-        self.btn_track_down.clicked.connect(lambda: self.move_track_row(1))
-        self.tracks_header_layout.addWidget(self.btn_track_down)
-
-        self.btn_track_clone_audio = QPushButton(tr("btn_track_clone_audio"))
-        self.btn_track_clone_audio.setFixedHeight(20)
-        self.btn_track_clone_audio.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_track_clone_audio.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_track_clone_audio.setStyleSheet(track_tool_btn_style)
-        self.btn_track_clone_audio.setToolTip(tr("tooltip_track_clone_audio"))
-        self.btn_track_clone_audio.clicked.connect(self.on_clone_audio_btn_clicked)
-        self.tracks_header_layout.addWidget(self.btn_track_clone_audio)
-
-        self.btn_track_add_audio = QPushButton(tr("btn_track_add_audio"))
-        self.btn_track_add_audio.setFixedHeight(20)
-        self.btn_track_add_audio.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_track_add_audio.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_track_add_audio.setStyleSheet(track_tool_btn_style)
-        self.btn_track_add_audio.setToolTip(tr("tooltip_track_add_audio"))
-        self.btn_track_add_audio.clicked.connect(self.open_external_audio_dialog)
-        self.tracks_header_layout.addWidget(self.btn_track_add_audio)
-
-        self.btn_track_remove = QPushButton(tr("btn_track_remove"))
-        self.btn_track_remove.setFixedHeight(20)
-        self.btn_track_remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.btn_track_remove.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_track_remove.setStyleSheet(track_tool_btn_style)
-        self.btn_track_remove.setToolTip(tr("tooltip_track_remove"))
-        self.btn_track_remove.clicked.connect(self.remove_selected_track_row)
-        self.tracks_header_layout.addWidget(self.btn_track_remove)
         
         self.tracks_header_layout.addStretch()
         
@@ -1481,11 +1517,11 @@ class MainWindow(QMainWindow):
         
         self.bottom_panel_layout.addLayout(self.tracks_header_layout)
         
-        self.tracks_table = QTableWidget(0, 10)
+        self.tracks_table = QTableWidget(0, 11)
         self.tracks_table.setHorizontalHeaderLabels([
             tr("col_select"), tr("col_type"), tr("col_codec"), tr("col_channels"),
             tr("col_copy"), tr("col_lang"), tr("col_name"), tr("col_id"),
-            tr("col_default"), tr("col_forced")
+            tr("col_default"), tr("col_forced"), ""
         ])
         
         # Header configuration
@@ -1497,17 +1533,25 @@ class MainWindow(QMainWindow):
         self.tracks_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tracks_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tracks_table.setShowGrid(True)
+        self.tracks_table.setMouseTracking(True)
+        self.tracks_table.viewport().setMouseTracking(True)
         self.tracks_table.setColumnWidth(self.COL_SELECT, 24) # 체크박스 중앙 정렬용 적절한 폭
-        self.tracks_table.setColumnWidth(self.COL_TYPE, 55)
-        self.tracks_table.setColumnWidth(self.COL_CODEC, 65)
-        self.tracks_table.setColumnWidth(self.COL_CHANNELS, 85)
-        self.tracks_table.setColumnWidth(self.COL_COPY, 145)
-        self.tracks_table.setColumnWidth(self.COL_LANG, 55)
-        self.tracks_table.setColumnWidth(self.COL_NAME, 160)
-        self.tracks_table.setColumnWidth(self.COL_ID, 65)
+        self.tracks_table.setColumnWidth(self.COL_TYPE, 52)
+        self.tracks_table.setColumnWidth(self.COL_CODEC, 86)
+        self.tracks_table.setColumnWidth(self.COL_CHANNELS, 82)
+        self.tracks_table.setColumnWidth(self.COL_COPY, 65)
+        self.tracks_table.setColumnWidth(self.COL_LANG, 50)
+        self.tracks_table.setColumnWidth(self.COL_NAME, 155)
+        self.tracks_table.setColumnWidth(self.COL_ID, 58)
         self.tracks_table.setColumnWidth(self.COL_DEFAULT, 65)
+        self.tracks_table.setColumnWidth(self.COL_FORCED, 88)
         header.setSectionResizeMode(self.COL_SELECT, QHeaderView.ResizeMode.Fixed)
-        self.tracks_table.verticalHeader().setDefaultSectionSize(26) # 콤보박스 포함 셀 높이
+        self.tracks_table.verticalHeader().setDefaultSectionSize(28)
+
+        self.track_row_delegate = _TrackRowDelegate(self.tracks_table)
+        self.tracks_table.setItemDelegate(self.track_row_delegate)
+        self.track_hover_filter = _TrackHoverFilter(self, self.tracks_table.viewport())
+        self.tracks_table.viewport().installEventFilter(self.track_hover_filter)
         
         self._updating_all_tracks = False
         
@@ -1527,7 +1571,7 @@ class MainWindow(QMainWindow):
         
         self.tracks_table.itemChanged.connect(self.on_track_item_changed)
         self.tracks_table.cellDoubleClicked.connect(self.on_track_cell_double_clicked)
-        self.tracks_table.itemSelectionChanged.connect(self.update_track_toolbar_buttons)
+        self.tracks_table.itemSelectionChanged.connect(lambda: self.tracks_table.viewport().update())
         self.tracks_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tracks_table.customContextMenuRequested.connect(self.show_tracks_context_menu)
         
@@ -1543,8 +1587,22 @@ class MainWindow(QMainWindow):
                 pass
             
         self.tracks_table.setStyleSheet(f"""
-            QTableWidget {{ outline: none; }}
-            QTableWidget::item {{ border: none; padding: 0px; }}
+            QTableWidget {{
+                background-color: #262626;
+                gridline-color: #4a4a4a;
+                border: 1px solid #666666;
+                outline: none;
+            }}
+            QTableWidget::item {{
+                background-color: transparent;
+                border: none;
+                padding: 0px 4px;
+                color: #e8e8e8;
+            }}
+            QTableWidget::item:selected, QTableWidget::item:selected:active, QTableWidget::item:selected:!active {{
+                background-color: transparent;
+                color: #ffffff;
+            }}
             QTableWidget::item:focus {{ outline: none; border: none; }}
             QTableWidget::indicator {{
                 width: 13px; height: 13px;
@@ -1668,7 +1726,6 @@ class MainWindow(QMainWindow):
         self._track_uid_seq = 0
         self._tracks_reordered_or_edited = False
         self._active_cell_editor = None
-        self.update_track_toolbar_buttons()
         
         # Setup Hover Filter Class with QPixmap Colorization
         class IconColorizeHoverFilter(QObject):
@@ -1776,16 +1833,6 @@ class MainWindow(QMainWindow):
             self.segments_label.setText(tr("label_segments"))
             
         self.tracks_label.setText(tr("label_tracks"))
-        self.btn_track_up.setText(tr("btn_track_up"))
-        self.btn_track_up.setToolTip(tr("tooltip_track_up"))
-        self.btn_track_down.setText(tr("btn_track_down"))
-        self.btn_track_down.setToolTip(tr("tooltip_track_down"))
-        self.btn_track_clone_audio.setText(tr("btn_track_clone_audio"))
-        self.btn_track_clone_audio.setToolTip(tr("tooltip_track_clone_audio"))
-        self.btn_track_add_audio.setText(tr("btn_track_add_audio"))
-        self.btn_track_add_audio.setToolTip(tr("tooltip_track_add_audio"))
-        self.btn_track_remove.setText(tr("btn_track_remove"))
-        self.btn_track_remove.setToolTip(tr("tooltip_track_remove"))
         self.merge_queue_label.setText(tr("label_merge_queue"))
         
         # 4. Tracks Table Headers
@@ -1799,43 +1846,14 @@ class MainWindow(QMainWindow):
             tr("col_name"),
             tr("col_id"),
             tr("col_default"),
-            tr("col_forced")
+            tr("col_forced"),
+            ""
         ])
         
-        # Update Table item texts
-        self._updating_all_tracks = True
-        try:
-            for row in range(self.tracks_table.rowCount()):
-                entry = self.track_entries[row] if row < len(self.track_entries) else None
-                type_item = self.tracks_table.item(row, self.COL_TYPE)
-                if type_item:
-                    raw_type = entry.get("type") if entry else type_item.data(Qt.ItemDataRole.UserRole)
-                    if raw_type:
-                        lbl = tr("type_video") if raw_type == "video" else tr("type_audio") if raw_type == "audio" else tr("type_sub") if raw_type == "subtitle" else raw_type
-                        type_item.setText(lbl)
-                copy_widget = self.tracks_table.cellWidget(row, self.COL_COPY)
-                if isinstance(copy_widget, QComboBox):
-                    for idx in range(copy_widget.count()):
-                        mode = copy_widget.itemData(idx)
-                        if mode:
-                            copy_widget.setItemText(idx, tr(f"audio_mode_{mode}"))
-                else:
-                    copy_item = self.tracks_table.item(row, self.COL_COPY)
-                    if copy_item:
-                        copy_item.setText(tr("yes"))
-                id_item = self.tracks_table.item(row, self.COL_ID)
-                if id_item and entry:
-                    id_item.setText(self._format_track_id_label(entry))
-                default_item = self.tracks_table.item(row, self.COL_DEFAULT)
-                if default_item:
-                    is_def = entry.get("default") if entry else default_item.data(Qt.ItemDataRole.UserRole)
-                    default_item.setText(tr("yes") if is_def else tr("no"))
-                forced_item = self.tracks_table.item(row, self.COL_FORCED)
-                if forced_item:
-                    is_forced = entry.get("forced") if entry else forced_item.data(Qt.ItemDataRole.UserRole)
-                    forced_item.setText(tr("yes") if is_forced else tr("no"))
-        finally:
-            self._updating_all_tracks = False
+        # Update Table item texts & row action buttons
+        if getattr(self, 'track_entries', None):
+            cur_row = self.tracks_table.currentRow()
+            self._render_tracks_table(select_row=cur_row if 0 <= cur_row < len(self.track_entries) else None)
                 
         # 5. Segments List
         self.update_segments_list()
@@ -2308,8 +2326,8 @@ class MainWindow(QMainWindow):
         self._close_active_cell_editor(commit=False)
         self.track_entries = []
         self._tracks_reordered_or_edited = False
+        self._set_track_hovered_row(-1)
         self.tracks_table.setRowCount(0)
-        self.update_track_toolbar_buttons()
         self.check_export_ready()
         if hasattr(self, 'thumbnail_thread') and self.thumbnail_thread:
             self.thumbnail_thread.clear_cache()
@@ -3480,6 +3498,27 @@ class MainWindow(QMainWindow):
         self.check_export_ready()
         self.statusBar().showMessage(tr("status_inverse"))
 
+    def _set_track_hovered_row(self, row):
+        if hasattr(self, 'track_row_delegate') and self.track_row_delegate.hovered_row != row:
+            self.track_row_delegate.set_hovered_row(row)
+            self.tracks_table.viewport().update()
+
+    @staticmethod
+    def _type_rank(type_str):
+        return {"video": 0, "audio": 1, "subtitle": 2}.get(type_str, 3)
+
+    def _find_track_row_by_uid(self, uid):
+        for idx, entry in enumerate(self.track_entries):
+            if entry.get("uid") == uid:
+                return idx
+        return -1
+
+    def can_move_track_row(self, row, delta):
+        target = row + delta
+        if not (0 <= row < len(self.track_entries) and 0 <= target < len(self.track_entries)):
+            return False
+        return self.track_entries[row].get("type") == self.track_entries[target].get("type")
+
     def _format_audio_channels(self, entry):
         if entry.get("type") != "audio":
             return ""
@@ -3507,31 +3546,92 @@ class MainWindow(QMainWindow):
             return tr("track_origin_ext_badge")
         return str(sid)
 
-    def _on_audio_mode_changed(self, uid, combo):
-        mode = combo.currentData() or "copy"
-        for row, entry in enumerate(self.track_entries):
-            if entry.get("uid") == uid:
-                entry["mode"] = mode
-                ch_item = self.tracks_table.item(row, self.COL_CHANNELS)
-                if ch_item:
-                    ch_item.setText(self._format_audio_channels(entry))
-                break
+    def _build_track_action_widget(self, row, entry):
+        uid = entry["uid"]
+        type_str = entry.get("type", "")
+        origin = entry.get("origin", "original")
 
-    def update_track_toolbar_buttons(self):
-        if not hasattr(self, 'btn_track_up'):
-            return
-        has_media = bool(getattr(self, 'file_path', None)) and not getattr(self, 'is_multi_merge_mode', False)
-        row = self.tracks_table.currentRow()
-        count = len(getattr(self, 'track_entries', []))
-        has_valid_row = has_media and (0 <= row < count)
-        has_audio = has_media and any(e.get("type") == "audio" for e in self.track_entries)
-        can_remove = has_valid_row and (self.track_entries[row].get("origin") in ("cloned_audio", "external_audio"))
+        container = _TrackActionCellWidget(self, row)
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(4, 2, 6, 2)
+        layout.setSpacing(4)
+        layout.addStretch()
 
-        self.btn_track_up.setEnabled(has_valid_row and row > 0)
-        self.btn_track_down.setEnabled(has_valid_row and row < count - 1)
-        self.btn_track_clone_audio.setEnabled(has_audio)
-        self.btn_track_add_audio.setEnabled(has_media)
-        self.btn_track_remove.setEnabled(can_remove)
+        clone_btn_style = """
+            QPushButton {
+                background-color: #363636; color: #f0d070; border: 1px solid #66582a;
+                border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: 500;
+            }
+            QPushButton:hover {
+                background-color: #4a4020; border-color: #d4af37; color: #ffffff;
+            }
+            QPushButton:pressed { background-color: #2b2412; }
+        """
+        move_btn_style = """
+            QPushButton {
+                background-color: #383838; color: #e0e0e0; border: 1px solid #555555;
+                border-radius: 3px; padding: 0px; font-size: 10px;
+            }
+            QPushButton:hover:enabled {
+                background-color: #4f4f4f; border-color: #999999; color: #ffffff;
+            }
+            QPushButton:pressed:enabled { background-color: #282828; }
+            QPushButton:disabled {
+                background-color: #262626; color: #525252; border-color: #383838;
+            }
+        """
+        remove_btn_style = """
+            QPushButton {
+                background-color: #3a2b2b; color: #e89999; border: 1px solid #6a4444;
+                border-radius: 3px; padding: 0px; font-size: 10px; font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #5c3333; border-color: #e06666; color: #ffffff;
+            }
+            QPushButton:pressed { background-color: #2d1e1e; }
+        """
+
+        if type_str == "audio":
+            btn_clone = QPushButton(tr("btn_track_clone_audio"), container)
+            btn_clone.setFixedHeight(20)
+            btn_clone.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn_clone.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_clone.setToolTip(tr("tooltip_track_clone_audio"))
+            btn_clone.setStyleSheet(clone_btn_style)
+            btn_clone.clicked.connect(lambda _c=False, u=uid: self._on_row_clone_btn_clicked(u))
+            layout.addWidget(btn_clone)
+
+            if origin in ("cloned_audio", "external_audio"):
+                btn_remove = QPushButton("✕", container)
+                btn_remove.setFixedSize(20, 20)
+                btn_remove.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                btn_remove.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_remove.setToolTip(tr("tooltip_track_remove"))
+                btn_remove.setStyleSheet(remove_btn_style)
+                btn_remove.clicked.connect(lambda _c=False, u=uid: self.remove_track_row_by_uid(u))
+                layout.addWidget(btn_remove)
+
+        btn_up = QPushButton("▲", container)
+        btn_up.setFixedSize(22, 20)
+        btn_up.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn_up.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_up.setToolTip(tr("tooltip_track_up"))
+        btn_up.setStyleSheet(move_btn_style)
+        btn_up.setEnabled(self.can_move_track_row(row, -1))
+        btn_up.clicked.connect(lambda _c=False, u=uid: self.move_track_row_by_uid(u, -1))
+        layout.addWidget(btn_up)
+
+        btn_down = QPushButton("▼", container)
+        btn_down.setFixedSize(22, 20)
+        btn_down.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn_down.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_down.setToolTip(tr("tooltip_track_down"))
+        btn_down.setStyleSheet(move_btn_style)
+        btn_down.setEnabled(self.can_move_track_row(row, 1))
+        btn_down.clicked.connect(lambda _c=False, u=uid: self.move_track_row_by_uid(u, 1))
+        layout.addWidget(btn_down)
+
+        return container
 
     def _render_tracks_table(self, select_row=None):
         self._close_active_cell_editor(commit=False)
@@ -3554,37 +3654,19 @@ class MainWindow(QMainWindow):
                 self.tracks_table.setItem(row, self.COL_TYPE, type_item)
 
                 # 2: 코덱
-                codec_item = QTableWidgetItem(str(entry.get("codec", "")))
+                mode = (entry.get("mode") or "copy").lower()
+                raw_codec = str(entry.get("codec", ""))
+                codec_text = f"{raw_codec} → {mode}" if (type_str == "audio" and mode != "copy") else raw_codec
+                codec_item = QTableWidgetItem(codec_text)
                 codec_item.setData(Qt.ItemDataRole.UserRole, int(entry.get("channels", 0) or 0))
                 self.tracks_table.setItem(row, self.COL_CODEC, codec_item)
 
                 # 3: 오디오 채널 (비디오/자막은 빈 칸)
                 self.tracks_table.setItem(row, self.COL_CHANNELS, QTableWidgetItem(self._format_audio_channels(entry)))
 
-                # 4: 항목 복사 / 오디오 변환 모드
-                if type_str == "audio":
-                    audio_combo = QComboBox()
-                    audio_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                    audio_combo.addItem(tr("audio_mode_copy"), "copy")
-                    audio_combo.addItem(tr("audio_mode_eac3"), "eac3")
-                    audio_combo.addItem(tr("audio_mode_ac3"), "ac3")
-                    audio_combo.addItem(tr("audio_mode_aac"), "aac")
-                    mode = (entry.get("mode") or "copy").lower()
-                    idx = audio_combo.findData(mode)
-                    if idx >= 0:
-                        audio_combo.setCurrentIndex(idx)
-                    uid = entry["uid"]
-                    audio_combo.currentIndexChanged.connect(lambda _idx, u=uid, c=audio_combo: self._on_audio_mode_changed(u, c))
-                    audio_combo.setStyleSheet(
-                        "QComboBox { background-color: #2b2b2b; color: #eee; border: 1px solid #444; "
-                        "border-radius: 3px; padding: 1px 6px; font-size: 11px; }"
-                        "QComboBox::drop-down { border: none; width: 16px; }"
-                        "QComboBox QAbstractItemView { background-color: #2b2b2b; color: #eee; "
-                        "selection-background-color: #0078d7; }"
-                    )
-                    self.tracks_table.setCellWidget(row, self.COL_COPY, audio_combo)
-                else:
-                    self.tracks_table.setItem(row, self.COL_COPY, QTableWidgetItem(tr("yes")))
+                # 4: 항목 복사 (원래대로 텍스트 예/아니오 표시)
+                copy_text = tr("yes") if mode == "copy" else tr("no")
+                self.tracks_table.setItem(row, self.COL_COPY, QTableWidgetItem(copy_text))
 
                 # 5: 언어
                 self.tracks_table.setItem(row, self.COL_LANG, QTableWidgetItem(str(entry.get("language", "und"))))
@@ -3608,13 +3690,19 @@ class MainWindow(QMainWindow):
                 forced_item = QTableWidgetItem(tr("yes") if is_forced else tr("no"))
                 forced_item.setData(Qt.ItemDataRole.UserRole, is_forced)
                 self.tracks_table.setItem(row, self.COL_FORCED, forced_item)
+
+                # 10: 우측 액션 영역 (+ 변환 복제, ✕ 삭제, ▲, ▼)
+                action_item = QTableWidgetItem("")
+                action_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                self.tracks_table.setItem(row, self.COL_ACTIONS, action_item)
+                self.tracks_table.setCellWidget(row, self.COL_ACTIONS, self._build_track_action_widget(row, entry))
         finally:
             self._updating_all_tracks = False
 
         if select_row is not None and 0 <= select_row < len(self.track_entries):
             self.tracks_table.selectRow(select_row)
         self.update_header_checkbox_state()
-        self.update_track_toolbar_buttons()
+        self.tracks_table.viewport().update()
 
     def load_tracks_to_table(self, file_path):
         self._close_active_cell_editor(commit=False)
@@ -3638,6 +3726,7 @@ class MainWindow(QMainWindow):
                 "forced": bool(track.get("forced")),
                 "checked": True,
             })
+        self.track_entries.sort(key=lambda e: self._type_rank(e.get("type")))
         self._render_tracks_table(select_row=0 if self.track_entries else None)
 
     def _popup_clone_audio_menu(self, target_row):
@@ -3654,14 +3743,11 @@ class MainWindow(QMainWindow):
         elif chosen == act_aac:
             self.clone_audio_track(target_row, "aac")
 
-    def on_clone_audio_btn_clicked(self):
-        if not getattr(self, 'file_path', None) or getattr(self, 'is_multi_merge_mode', False):
-            return
-        row = self.tracks_table.currentRow()
-        if not (0 <= row < len(self.track_entries) and self.track_entries[row].get("type") == "audio"):
-            row = next((i for i, e in enumerate(self.track_entries) if e.get("type") == "audio"), -1)
+    def _on_row_clone_btn_clicked(self, uid):
+        row = self._find_track_row_by_uid(uid)
         if row < 0:
             return
+        self.tracks_table.selectRow(row)
         self._popup_clone_audio_menu(row)
 
     def clone_audio_track(self, row, mode):
@@ -3699,12 +3785,18 @@ class MainWindow(QMainWindow):
         self.check_export_ready()
         self.statusBar().showMessage(tr("status_track_cloned", name=new_title))
 
-    def move_track_row(self, delta):
+    def move_track_row_by_uid(self, uid, delta):
+        row = self._find_track_row_by_uid(uid)
+        if row >= 0:
+            self.move_track_row(delta, row=row)
+
+    def move_track_row(self, delta, row=None):
         self._close_active_cell_editor(commit=True)
-        row = self.tracks_table.currentRow()
-        target = row + delta
-        if not (0 <= row < len(self.track_entries) and 0 <= target < len(self.track_entries)):
+        if row is None:
+            row = self.tracks_table.currentRow()
+        if not self.can_move_track_row(row, delta):
             return
+        target = row + delta
         self.track_entries[row], self.track_entries[target] = self.track_entries[target], self.track_entries[row]
         moved_type = self.track_entries[target].get("type")
         if moved_type in ("audio", "subtitle"):
@@ -3751,6 +3843,10 @@ class MainWindow(QMainWindow):
             return
         added_names = []
         last_row = None
+        insert_idx = 0
+        for i, e in enumerate(self.track_entries):
+            if e.get("type") in ("video", "audio"):
+                insert_idx = i + 1
         for path in file_paths:
             tracks = video_cutter.get_media_tracks(path)
             audio_streams = [t for t in tracks if t.get("type") == "audio"]
@@ -3765,7 +3861,7 @@ class MainWindow(QMainWindow):
             for st in audio_streams:
                 self._track_uid_seq += 1
                 title = (st.get("title") or "").strip() or fallback_name
-                self.track_entries.append({
+                new_entry = {
                     "uid": self._track_uid_seq,
                     "origin": "external_audio",
                     "source_path": path,
@@ -3779,8 +3875,10 @@ class MainWindow(QMainWindow):
                     "default": False,
                     "forced": False,
                     "checked": True,
-                })
-                last_row = len(self.track_entries) - 1
+                }
+                self.track_entries.insert(insert_idx, new_entry)
+                last_row = insert_idx
+                insert_idx += 1
             try:
                 if hasattr(self, 'player') and self.player:
                     self.player.command("audio-add", path, "auto")
@@ -3794,8 +3892,10 @@ class MainWindow(QMainWindow):
             self.check_export_ready()
             self.statusBar().showMessage(tr("status_external_audio_added", name=", ".join(added_names)))
 
-    def remove_selected_track_row(self):
-        self.remove_track_row(self.tracks_table.currentRow())
+    def remove_track_row_by_uid(self, uid):
+        row = self._find_track_row_by_uid(uid)
+        if row >= 0:
+            self.remove_track_row(row)
 
     def remove_track_row(self, row):
         self._close_active_cell_editor(commit=True)
@@ -3895,9 +3995,9 @@ class MainWindow(QMainWindow):
                 act_c_eac3 = act_c_ac3 = act_c_aac = None
 
             act_up = menu.addAction(tr("ctx_track_move_up"))
-            act_up.setEnabled(row > 0)
+            act_up.setEnabled(self.can_move_track_row(row, -1))
             act_down = menu.addAction(tr("ctx_track_move_down"))
-            act_down.setEnabled(row < len(self.track_entries) - 1)
+            act_down.setEnabled(self.can_move_track_row(row, 1))
             act_def = menu.addAction(tr("ctx_track_set_default"))
             menu.addSeparator()
             act_edit_name = menu.addAction(tr("ctx_track_edit_name"))
@@ -3985,10 +4085,6 @@ class MainWindow(QMainWindow):
                 chk_item = self.tracks_table.item(row, self.COL_SELECT)
                 is_checked = (chk_item.checkState() == Qt.CheckState.Checked) if chk_item else bool(entry.get("checked", True))
                 entry["checked"] = is_checked
-                if entry.get("type") == "audio":
-                    copy_widget = self.tracks_table.cellWidget(row, self.COL_COPY)
-                    if isinstance(copy_widget, QComboBox):
-                        entry["mode"] = copy_widget.currentData() or "copy"
                 if not is_checked or entry.get("origin") != "original":
                     has_track_changes = True
                 if is_checked:
